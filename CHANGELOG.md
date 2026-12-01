@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A client that reads its answer slowly no longer holds up the web server. Normal HTTP answers were sent from the server's one loop and waited up to 2 s for a client that stopped reading; a few such clients (a laptop asleep, a frozen tab, a slow link) could keep `/livez`, `/readyz` and `/metrics` from answering long enough for the kubelet to restart the pod. Now every answer is queued on its connection and sent as far as the socket takes it, without waiting; a client that takes nothing for 30 s is dropped (log `http_client_dropped` with its address). The web UI's status messages on `/api/v1/events` are queued the same way: a UI is disconnected only when it falls more than 1 MB behind (log `websocket_client_dropped` with its address), not at the first message its connection cannot take at once. An upload's answer is still sent by its own worker thread (2 s limit).
+- New tests: a unit test with three clients that ask for 8 MB and read nothing while `/livez` answers in under 100 ms (it failed before), and `tests/integration/slow_client.sh` (CI): 30 s with a stuck web UI and three stuck `/metrics` clients, `/livez` and `/metrics` under 100 ms, a second UI keeps its status messages.
+
 ## 1.9.0 (2026-12-01)
 
 - A full buffer disk is now visible. Before, when frames could not be written (full disk or I/O error), the recorder only counted them and logged one line at the start and one at the end of the failure; a disk filled by another program stopped the recording for two days without anything showing it. Now, while a camera's frames cannot be written:

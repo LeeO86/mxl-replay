@@ -116,6 +116,11 @@ jobs:
           chmod +x tests/integration/upload.sh
           tests/integration/upload.sh build/mxl-replay
 
+      - name: Integration (slow clients)
+        run: |
+          chmod +x tests/integration/slow_client.sh
+          tests/integration/slow_client.sh build/mxl-replay
+
       - name: Integration (WebRTC preview)
         run: |
           curl -fsSL -o /tmp/mediamtx.tgz https://github.com/bluenviron/mediamtx/releases/download/v1.20.1/mediamtx_v1.20.1_linux_amd64.tar.gz

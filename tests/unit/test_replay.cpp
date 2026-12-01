@@ -1893,6 +1893,64 @@ TEST_CASE("a websocket client that does not read is dropped, not waited for")
     server.stop();
 }
 
+TEST_CASE("an HTTP client that reads its answer slowly does not hold up other requests")
+{
+    HttpServer server;
+    server.start(0, [](HttpRequest const& request) {
+        HttpResponse response;
+        response.body = request.path == "/big" ? std::string(8 * 1024 * 1024, 'x') : "ok";
+        return response;
+    });
+    // Three clients ask for 8 MB each and read nothing (a browser on a slow link, asleep, a frozen tab).
+    std::vector<int> slow;
+    for (int i = 0; i < 3; ++i)
+    {
+        int const fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        REQUIRE(fd >= 0);
+        int const small = 4096;
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(static_cast<std::uint16_t>(server.port()));
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+        std::string const request = "GET /big HTTP/1.1\r\nHost: test\r\n\r\n";
+        REQUIRE(::send(fd, request.data(), request.size(), 0) == static_cast<ssize_t>(request.size()));
+        slow.push_back(fd);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    // Meanwhile every other request answers at once. Before, the server sent each answer and
+    // waited up to 2 s per slow client, so these timed out.
+    auto worst = std::chrono::steady_clock::duration::zero();
+    auto const until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < until)
+    {
+        auto const started = std::chrono::steady_clock::now();
+        CHECK(httpGetStatus("127.0.0.1", server.port(), "/livez", 100) == 200);
+        worst = std::max(worst, std::chrono::steady_clock::now() - started);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK(worst < std::chrono::milliseconds(100));
+    // A slow client still gets its whole answer once it reads.
+    std::size_t got = 0;
+    char buf[65536];
+    while (true)
+    {
+        auto const n = ::recv(slow[0], buf, sizeof(buf), 0);
+        if (n <= 0)
+        {
+            break;
+        }
+        got += static_cast<std::size_t>(n);
+    }
+    CHECK(got > 8u * 1024 * 1024);
+    for (int fd : slow)
+    {
+        ::close(fd);
+    }
+    server.stop();
+}
+
 TEST_CASE("the recorder's route state never overwrites an IS-05 activation that came in between")
 {
     auto const dir = freshDir("mxl-replay-route-cas");
