@@ -154,6 +154,7 @@ struct FrameRing::Impl
     mutable std::list<std::pair<std::uint32_t, int>> readFds;
     std::uint64_t writeFailures = 0;
     std::uint64_t failedRun = 0;
+    int failedError = 0; // errno of the last failed write while failedRun > 0
 
     // Background I/O: a finished segment's writeback and page-cache drop, and deletions. On a
     // slow disk sync_file_range blocked the recorder for about a second at every rotation.
@@ -381,6 +382,7 @@ struct FrameRing::Impl
     void failed(char const* event, std::string const& path, int error)
     {
         ++writeFailures;
+        failedError = error;
         if (failedRun++ == 0)
         {
             logError(event, {{"path", path}, {"error", std::strerror(error)}});
@@ -972,6 +974,12 @@ std::uint64_t FrameRing::writeFailures() const
 {
     std::lock_guard lock{impl_->mutex};
     return impl_->writeFailures;
+}
+
+std::string FrameRing::writeError() const
+{
+    std::lock_guard lock{impl_->mutex};
+    return impl_->failedRun > 0 ? std::strerror(impl_->failedError) : std::string();
 }
 
 std::uint64_t segmentBytes(std::string const& directory)

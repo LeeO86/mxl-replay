@@ -328,9 +328,11 @@ TEST_CASE("disk ring counts the frames it cannot write")
     CHECK_FALSE(ring.push(frameAt(kSecond, 1)));
     CHECK_FALSE(ring.push(frameAt(2 * kSecond, 2)));
     CHECK(ring.writeFailures() == 2);
+    CHECK_FALSE(ring.writeError().empty()); // the directory is gone: "No such file or directory"
     std::filesystem::create_directories(dir);
     CHECK(ring.push(frameAt(3 * kSecond, 3)));
     CHECK(ring.writeFailures() == 2);
+    CHECK(ring.writeError().empty()); // a successful write ends the failure
     CHECK(ring.size() == 1);
     std::filesystem::remove_all(dir);
 }

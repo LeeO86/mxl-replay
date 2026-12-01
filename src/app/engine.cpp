@@ -3413,6 +3413,8 @@ void Engine::updateMetrics(std::chrono::steady_clock::time_point now)
         metrics_.set("phase_missing_total", labels, static_cast<double>(camera.phaseMissing));
         // Frames lost to a full disk or an I/O error (also part of record_dropped_total).
         metrics_.set("storage_write_failed_total", labels, static_cast<double>(camera.ring.writeFailures()));
+        // 1 while the camera's frames cannot be written (until a write succeeds again).
+        metrics_.set("storage_write_failing", labels, camera.ring.writeError().empty() ? 0 : 1);
         metrics_.set("protected_bytes", labels, static_cast<double>(camera.ring.protectedBytes()));
         metrics_.set("disk_bytes", labels, static_cast<double>(camera.ring.diskBytes()));
     }
@@ -3861,7 +3863,7 @@ std::string Engine::statusJson() const
         auto const newest = camera.ring.newestNs();
         out << ",\"oldest_ns\":" << camera.ring.oldestNs() << ",\"newest_ns\":" << newest << ",\"buffer_hours\":" << cfg.bufferHours
             << ",\"recording\":" << (cfg.record && newest != 0 && newest + 1000000000ull >= now ? "true" : "false")
-            << ",\"last_frame_age_s\":" << lastFrameAge(newest, startedNs_, now)
+            << ",\"last_frame_age_s\":" << lastFrameAge(newest, startedNs_, now) << ",\"write_error\":" << jsonString(camera.ring.writeError())
             << ",\"audio_record\":" << (cfg.audio ? "true" : "false") << ",\"video_states\":[";
         for (int phase = 1; phase <= cfg.phases; ++phase)
         {

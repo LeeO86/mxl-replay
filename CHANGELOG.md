@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A full buffer disk is now visible. Before, when frames could not be written (full disk or I/O error), the recorder only counted them and logged one line at the start and one at the end of the failure; a disk filled by another program stopped the recording for two days without anything showing it. Now, while a camera's frames cannot be written:
+  - new metric `mxl_replay_storage_write_failing{camera}`: 1 while the camera's frames cannot be written, 0 again after the next successful write;
+  - the status has `write_error` per camera (the error, e.g. `No space left on device`; empty when writing works);
+  - the web UI shows a red banner with the error and the cameras, until recording works again.
+  Recording still resumes by itself once there is space (`segment_write_recovered` in the log). Readiness is unchanged.
+
 ## 1.8.7 (2026-11-10)
 
 - A grain's audio is written to MXL before its picture is rendered. Until now each channel rendered the picture first (GPU decode, interpolation, mix; on a busy shared GPU 10 ms typical, up to 20 ms at 50p), then wrote video, ANC and only then the grain's audio. The audio needs only the position, speed and transition state, so `Engine::render` now makes it first and hands it to the MXL writer at once (`MxlBridge::publishAudio`), then renders the picture as before. Downstream (an audio mixer reading the flow, a fabrics sender) gets each grain's audio about one render time earlier. A live channel still waits briefly for its newest recorded frame before both. The audio is still one write of the grain's samples (960 at 50p). `playout_seconds{stage="render"}` now includes the audio write; `publish` is the picture and ANC.
