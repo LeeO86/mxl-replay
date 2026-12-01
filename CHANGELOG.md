@@ -2,11 +2,14 @@
 
 ## Unreleased
 
+## 1.9.0 (2026-12-01)
+
 - A full buffer disk is now visible. Before, when frames could not be written (full disk or I/O error), the recorder only counted them and logged one line at the start and one at the end of the failure; a disk filled by another program stopped the recording for two days without anything showing it. Now, while a camera's frames cannot be written:
   - new metric `mxl_replay_storage_write_failing{camera}`: 1 while the camera's frames cannot be written, 0 again after the next successful write;
   - the status has `write_error` per camera (the error, e.g. `No space left on device`; empty when writing works);
   - the web UI shows a red banner with the error and the cameras, until recording works again.
   Recording still resumes by itself once there is space (`segment_write_recovered` in the log). Readiness is unchanged.
+- The Compose and Kubernetes examples use the `1.9.0` image.
 
 ## 1.8.7 (2026-11-10)
 
