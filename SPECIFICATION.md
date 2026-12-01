@@ -709,7 +709,8 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
 Metrics (prefix `mxl_replay_`): per camera `record_fps`, `record_dropped_total`
 (grains the source wrote that were not recorded; grains it never wrote, before it
 started or while it stopped, do not count),
-`storage_write_failed_total` (frames lost to a full disk or an I/O error),
+`storage_write_failed_total` (frames lost to a full disk or an I/O error), `storage_write_failing`
+(1 while they are lost; `write_error` per camera in the status),
 `phase_missing_total`, `record_unsupported_total{camera,reason}` (a routed flow that
 cannot be recorded, once per flow: `interlaced`, 1.7.1; `interlaced_bff`, `interlaced_rate`, `rate`, `raster`, 1.8.0), `buffer_seconds`, `jpeg_encode_seconds`,
 `record_last_frame_age_seconds` (since the newest recorded frame, counted from the
