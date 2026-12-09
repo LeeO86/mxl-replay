@@ -171,3 +171,57 @@ TEST_CASE("a CPU slow motion blends in v210, bit-exact, with frame B decoded ahe
         std::filesystem::remove_all(dir);
     }
 }
+
+// Frames 4 and 5 carry the same picture, so their JPEGs are identical (a still, or frame B = frame A at the
+// end of the recording). The blend of 4 and 5 must show frame 4, not the grain before it.
+TEST_CASE("a CPU blend between two identical stored pictures shows that picture")
+{
+    if (cudaFlowAvailable())
+    {
+        return;
+    }
+    auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-blend-same";
+    std::filesystem::remove_all(dir);
+    std::map<std::string, std::string> env{{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"},
+        {"REPLAY_BUFFER_HOURS", "0.01"}, {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
+        {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"REPLAY_RAMP_FRAMES", "0"}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}};
+    {
+        auto const loaded = loadConfig(env, {});
+        Engine engine(loaded.config);
+        engine.openBuffer();
+        std::vector<Frame10> stored;
+        for (int i = 0; i < 16; ++i)
+        {
+            int const picture = i == 5 ? 4 : i;
+            engine.ingestVideo(1, 1, static_cast<std::uint64_t>(i) * kPeriod, texture(picture));
+            auto const bytes = encodeJpeg422(texture(picture), loaded.config.jpegQuality);
+            Frame10 decoded;
+            REQUIRE(decodeJpeg422(bytes.data(), bytes.size(), decoded));
+            stored.push_back(decoded);
+        }
+        engine.setMotion(1, MotionMode::Blend);
+        engine.setPosition(1, 2 * kPeriod);
+        engine.setSpeed(1, 0.5);
+        engine.play(1);
+        double position = 2.5;
+        for (int grain = 0; grain < 8; ++grain, position += 0.5)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            auto const frame = engine.render(1, static_cast<std::uint64_t>(grain) * kPeriod);
+            int const k = static_cast<int>(position);
+            std::vector<std::uint8_t> expected;
+            if (position > k)
+            {
+                expected = referenceBlend(stored[static_cast<std::size_t>(k)], stored[static_cast<std::size_t>(k + 1)], 512);
+            }
+            else
+            {
+                expected.resize(v210Size(64, 32));
+                packV210(stored[static_cast<std::size_t>(k)], expected.data(), 0);
+            }
+            CAPTURE(position);
+            CHECK(frame.v210 == expected);
+        }
+    }
+    std::filesystem::remove_all(dir);
+}

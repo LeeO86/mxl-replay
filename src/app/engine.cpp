@@ -814,7 +814,15 @@ bool Engine::decodedV210(int camera, std::uint64_t taiNs, bool* found, DecodedPi
     if (other != nullptr && other->v210.size() == bytes && stored->jpeg == other->jpeg)
     {
         // The channel's other decoded picture (a blend's B is the next grain's A): the two change places.
-        std::swap(last, *other);
+        // Frame B may be the same picture as the A just looked up: copy it then, A stays.
+        if (which == 0)
+        {
+            std::swap(last, *other);
+        }
+        else
+        {
+            last = *other;
+        }
         return true;
     }
     last.key.clear();
@@ -1111,7 +1119,6 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
                                        storedIn->jpeg.data(), storedIn->jpeg.size(), std::to_string(camera) + ":" + std::to_string(storedIn->taiNs),
                                        static_cast<float>(weight), nullptr, config_.format.width, config_.format.height, gpuPicture,
                                        taker.pictures != nullptr ? &taker : nullptr);
-                countDecodeAhead(channel, taker);
                 if (onGpu)
                 {
                     rendered.v210 = std::move(gpuPicture.v210);
@@ -1168,6 +1175,8 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
                         mixed = true;
                     }
                 }
+                // After the CPU mix took its two pictures, so its hits and misses are counted too.
+                countDecodeAhead(channel, taker);
             }
             lock.lock();
             if (renderedOnGpu || mixedV210)
