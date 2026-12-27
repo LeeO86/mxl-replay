@@ -117,7 +117,9 @@ of sequences beyond playlists, compressed outputs, HDR.
   progressive flow at another rate) and `raster` (another `frame_width` or `frame_height`).
   A progressive house checks rate and raster like an interlaced one.
 - Two domain directories can have the same id (a mirror and its origin): the one that has the
-  flow is read, the origin when both have it.
+  flow is read, the origin when both have it. While a flow delivers nothing for 1 s, another
+  domain with that id is looked for once a second, and taken when the flow is alive there (its
+  newest grain or sample is under 500 ms old).
 - A connected input that records nothing for `REPLAY_INPUT_STALL_S` (its writer
   stopped, the flow was removed, a fabrics mirror lost its link) logs
   `recording_stopped` once (camera, phase, reason). Recording resumes by itself when
@@ -296,7 +298,9 @@ Per channel (and stored per clip), `motion_mode`:
 - Above 100 %: `mute` or `stretch`.
 - A channel that stands still (paused, cued, ended with *freeze* or *black*, speed 0) is
   silent in every mode: its audio fades out over 2 frames and fades in over 2 frames when
-  it plays or goes live (1.5.0; it repeated the frame's samples before). Live is unchanged.
+  it plays or goes live (1.5.0; it repeated the frame's samples before).
+- A live channel, or a play position, more than 3 frames away from anything recorded is silent
+  too (the camera is gone, or a gap in the recording). The picture is the nearest recorded one.
 - Audio comes from the camera being played (angle switch switches audio), or from a
   fixed "atmos" camera (configurable per channel).
 - **Playlist transitions** (1.6.0, §7): a transition into an entry crossfades the two entries'

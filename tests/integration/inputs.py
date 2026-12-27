@@ -56,8 +56,13 @@ def make_domain(path, domain_id):
         out.write('{"urn:x-mxl:option:history_duration/v1.0":200000000}')
 
 
+def level(y):
+    """A writer's audio level goes with its luma, so the sound shows which writer is heard."""
+    return 25 if y == OLD_Y else 60
+
+
 def write(*extra, y=OLD_Y, domain=None, flow=VIDEO, audio=AUDIO):
-    args = [WRITER, "--domain", domain or source, "--flow", flow, "--y", str(y), "--audio-flow", audio, *map(str, extra)]
+    args = [WRITER, "--domain", domain or source, "--flow", flow, "--y", str(y), "--audio-flow", audio, "--audio-percent", str(level(y)), *map(str, extra)]
     writers.append(subprocess.Popen(args))
     return writers[-1]
 
@@ -192,6 +197,7 @@ def reset():
     make_domain(source, DOMAIN_ID)
     patch(False)
     patch(True)
+    patch(True, flow=AUDIO, kind="audio")
 
 
 def expect(what, ok, detail=""):
@@ -206,10 +212,10 @@ def wanted(name):
 
 # Part 1. Each case gets the running writer (OLD_Y) and returns once the source is back, with its luma.
 def gone(seconds):
-    """While the source is away the camera says that it does not record."""
+    """While the source is away the camera says that it does not record, and the channel is silent."""
     time.sleep(2)
-    if camera()["recording"]:
-        raise AssertionError("the source is away for 2 s and the camera still says recording")
+    if camera()["recording"] or sound() > 0.05:
+        raise AssertionError(f"the source is away for 2 s: recording {camera()['recording']}, sound {sound()}")
     time.sleep(seconds - 2)
 
 
@@ -286,6 +292,7 @@ def off_on(writer):
     patch(False)
     if wait_for(lambda: not camera()["recording"], 2) is None:
         raise AssertionError("master_enable false does not stop the recording")
+    gone(2)
     patch(True)
     return OLD_Y
 
@@ -295,6 +302,7 @@ def other_domain(writer):
     write(y=NEW_Y, domain=other, flow=OTHER_VIDEO, audio=AUDIO)
     time.sleep(0.5)
     patch(True, OTHER_ID, OTHER_VIDEO)
+    patch(True, OTHER_ID, AUDIO, "audio")
     return NEW_Y
 
 
@@ -308,8 +316,52 @@ def same_domain_id(writer):
     return NEW_Y
 
 
+def dead_copy(writer):
+    """The writer moves to another domain with the same id and leaves its old flow (killed, files left)."""
+    make_domain(root + "/cam2", DOMAIN_ID)
+    end(writer)
+    write(y=NEW_Y, domain=root + "/cam2")
+    return NEW_Y
+
+
+def dead_copy_back(writer):
+    """The other direction: from the second domain back to the first one."""
+    dead_copy(writer)
+    if wait_for(lambda: near(luma(), NEW_Y), 8) is None:
+        raise AssertionError("the first move did not work")
+    end(writers[-1])
+    write(y=OLD_Y)
+    return OLD_Y
+
+
+def dead_both(writer):
+    """Dead files in both domains: the replay does not go back and forth, and takes the one that comes back."""
+    make_domain(root + "/cam2", DOMAIN_ID)
+    copy = write(y=NEW_Y, domain=root + "/cam2")
+    time.sleep(0.5)
+    end(copy)
+    end(writer)
+    moves = open(work + "/log.txt").read().count("input_flow_moved")
+    gone(4)
+    if open(work + "/log.txt").read().count("input_flow_moved") != moves:
+        raise AssertionError("moved to a dead flow")
+    write(y=NEW_Y, domain=root + "/cam2")
+    return NEW_Y
+
+
+def broken_copy(writer):
+    """The old flow is a directory without files, the live one is in the other domain."""
+    make_domain(root + "/cam2", DOMAIN_ID)
+    end(writer)
+    flows_away()
+    for flow in (VIDEO, AUDIO):
+        os.mkdir(f"{source}/{flow}.mxl-flow")
+    write(y=NEW_Y, domain=root + "/cam2")
+    return NEW_Y
+
+
 CASES = [paused, deleted, replaced, replaced_after_invalid, killed, domain_gone, domain_gone_long, renamed, same_activation, off_on,
-         other_domain, same_domain_id]
+         other_domain, same_domain_id, dead_copy, dead_copy_back, dead_both, broken_copy]
 
 
 def sources():
@@ -327,7 +379,7 @@ def sources():
             picture = wait_for(lambda: metric("record_frames_total") > recorded + 5 and near(luma(), want), 12)
             if picture is None or picture > LIMIT_S:
                 raise AssertionError(f"picture back after {picture or 'more than 12'} s, video {route()}, luma {luma()}")
-            audio = wait_for(lambda: route("audio") == "running" and sound() > 0.2, LIMIT_S)
+            audio = wait_for(lambda: route("audio") == "running" and abs(sound() - level(want) / 100) < 0.05, LIMIT_S)
             if audio is None:
                 raise AssertionError(f"audio not back, {route('audio')}")
             expect(case.__name__, camera()["recording"] and route() == "running", f"picture {picture:.1f} s, audio {picture + audio:.1f} s")

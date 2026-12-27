@@ -898,7 +898,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     // does not move, and its frame's samples repeated every grain are a buzz. Slow motion in `mute` is silent too.
     bool const still = !runtime.liveMode && (!runtime.scheduler.playing || runtime.black || speed <= 0.01);
     // A playlist entry whose own audio is off is silent too (its aux track plays, 1.6.0).
-    bool const silent = still || (!runtime.liveMode && speed < 0.999 && cfg.audio == AudioMode::Mute) || (!runtime.liveMode && !runtime.ownAudio);
+    bool silent = still || (!runtime.liveMode && speed < 0.999 && cfg.audio == AudioMode::Mute) || (!runtime.liveMode && !runtime.ownAudio);
     std::vector<float> pcm(static_cast<std::size_t>(samples) * 2, 0.f);
     if (auto const* ring = ringOf(audioCamera))
     {
@@ -912,6 +912,10 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
             at = runtime.audioNs + house;
         }
         runtime.audioNs = at;
+        // Nothing was recorded there (live with the camera gone, or a gap in the recording): silent, not the
+        // nearest frame's samples every grain.
+        auto const nearest = ring->nearestNs(at);
+        silent = silent || (nearest > at ? nearest - at : at - nearest) > 3 * house;
         lock.unlock();
         auto audio = ring->findNearestAudio(at);
         lock.lock();

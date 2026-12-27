@@ -814,6 +814,54 @@ TEST_CASE("engine answers livez while the buffer is indexed and removes unused c
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("a live channel is silent while its camera records nothing")
+{
+    auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-live-gone";
+    std::filesystem::remove_all(dir);
+    auto const loaded = loadConfig(
+        {{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
+            {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()}, {"REPLAY_STORAGE_MIN_MBPS", "0"},
+            {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
+        {});
+    Engine engine(loaded.config, loaded.flat);
+    engine.openBuffer();
+    std::uint64_t const period = 20000000ull;
+    std::uint64_t const base = 1000 * period;
+    auto const record = [&](std::uint64_t frame) {
+        engine.ingestAudio(1, base + frame * period, std::vector<float>(960 * 2, 0.25F), 2);
+        Frame10 picture;
+        picture.allocate(64, 32);
+        picture.fill(300, 512, 512);
+        engine.ingestVideo(1, 1, base + frame * period, std::move(picture));
+    };
+    // Live is two frames behind; the peak of each grain.
+    auto const peak = [&](std::uint64_t frame) {
+        auto const audio = engine.render(1, base + (frame + 2) * period).audio;
+        return *std::max_element(audio.begin(), audio.end());
+    };
+    for (std::uint64_t frame = 0; frame < 10; ++frame)
+    {
+        record(frame);
+        CHECK(peak(frame) == doctest::Approx(0.25F));
+    }
+    for (std::uint64_t frame = 10; frame < 15; ++frame)
+    {
+        (void)peak(frame); // a late frame is bridged, then the audio fades out
+    }
+    for (std::uint64_t frame = 15; frame < 30; ++frame)
+    {
+        CHECK(peak(frame) == 0.F);
+    }
+    for (std::uint64_t frame = 30; frame < 34; ++frame)
+    {
+        record(frame);
+        (void)peak(frame); // fades in
+    }
+    record(34);
+    CHECK(peak(34) == doctest::Approx(0.25F));
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("engine plays camera audio and an upload made after recording")
 {
     auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-audio";

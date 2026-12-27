@@ -56,7 +56,7 @@ int main(int argc, char** argv)
     if (domain.empty() || flow.empty())
     {
         std::cerr << "usage: mxl-replay-flow-writer --domain DIR --flow UUID [--width W --height H --rate N --den D --y Y --y2 Y --interlace tff|bff\n"
-                     "       --counter 1 --audio-flow UUID --audio-rate HZ --invalid-every N --valid-grains N]\n"
+                     "       --counter 1 --audio-flow UUID --audio-rate HZ --audio-percent N --invalid-every N --valid-grains N]\n"
                      "--y left half, --y2 right half. --counter 1: luma follows the frame number k, 200 + 16 * (k % 20), the bottom field 400 more.\n"
                      "--valid-grains N: only invalid grains after the first N.\n";
         return 2;
@@ -69,6 +69,7 @@ int main(int argc, char** argv)
     int const y = number("--y", 512);
     int const y2 = number("--y2", y);
     int const audioRate = number("--audio-rate", 48000);
+    float const audioLevel = static_cast<float>(number("--audio-percent", 25)) / 100.0F;
     int const invalidEvery = number("--invalid-every", 0);
     int const validGrains = number("--valid-grains", -1);
     bool const counter = number("--counter", 0) != 0;
@@ -137,7 +138,7 @@ int main(int argc, char** argv)
                 {
                     for (auto const& fragment : slice.base.fragments)
                     {
-                        std::fill_n(reinterpret_cast<float*>(static_cast<std::uint8_t*>(fragment.pointer) + channel * slice.stride), fragment.size / sizeof(float), 0.25f);
+                        std::fill_n(reinterpret_cast<float*>(static_cast<std::uint8_t*>(fragment.pointer) + channel * slice.stride), fragment.size / sizeof(float), audioLevel);
                     }
                 }
                 mxlFlowWriterCommitSamples(audioWriter);
