@@ -1140,6 +1140,30 @@ TEST_CASE("platform settings keep aliases and reject bad values")
     CHECK_THROWS_AS(loadConfig({{"REPLAY_INPUT_STALL_S", "0"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}), ConfigError);
 }
 
+TEST_CASE("two domains with one id: the one that has the flow, the origin before its mirror")
+{
+    auto const root = std::filesystem::temp_directory_path() / "mxl-replay-same-id";
+    std::filesystem::remove_all(root);
+    std::string const id = "11111111-1111-1111-1111-111111111111";
+    for (auto const* name : {"a-mirror", "b-origin", "c-mirror"})
+    {
+        std::filesystem::create_directories(root / name);
+        bool const mirror = std::string(name) != "b-origin";
+        std::ofstream(root / name / "domain_def.json") << R"({"id":")" << id << R"(","x-mxl-fabrics-agent.mirror":)" << (mirror ? "true" : "false") << "}";
+    }
+    auto const path = [&] {
+        auto const found = resolveDomain(root.string(), id, "flow");
+        return found ? std::filesystem::path(found->path).filename().string() : std::string{};
+    };
+    CHECK(path().empty());
+    std::filesystem::create_directories(root / "c-mirror" / "flow.mxl-flow");
+    CHECK(path() == "c-mirror");
+    std::filesystem::create_directories(root / "b-origin" / "flow.mxl-flow");
+    std::filesystem::create_directories(root / "a-mirror" / "flow.mxl-flow");
+    CHECK(path() == "b-origin");
+    std::filesystem::remove_all(root);
+}
+
 TEST_CASE("output domain is created once and only removed when the id matches")
 {
     auto const root = std::filesystem::temp_directory_path() / "mxl-replay-domain";

@@ -138,6 +138,15 @@ if(REPLAY_WITH_NMOS)
         COMPILE_OPTIONS "-w")
 endif()
 
+if(mxl_FOUND AND REPLAY_BUILD_TESTS)
+    # A test source and a test reader for tests/integration/inputs.py; not in the image.
+    foreach(tool writer probe)
+        add_executable(mxl-replay-flow-${tool} tests/tools/flow_${tool}.cpp)
+        target_link_libraries(mxl-replay-flow-${tool} PRIVATE mxl::mxl)
+        target_compile_features(mxl-replay-flow-${tool} PRIVATE cxx_std_20)
+    endforeach()
+endif()
+
 add_executable(mxl-replay-harness tests/harness/harness.cpp)
 target_link_libraries(mxl-replay-harness PRIVATE replay-core)
 target_compile_features(mxl-replay-harness PRIVATE cxx_std_20)

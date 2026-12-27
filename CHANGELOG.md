@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+- A camera flow whose frame rate or raster is not the house's is now refused in a progressive house too, as in an interlaced one since 1.8.0: route state `unsupported`, `mxl_video_unsupported` in the log, `mxl_replay_record_unsupported_total{reason="rate"}` or `"raster"`. Before, another rate recorded nothing and the camera only said `waiting`, a smaller raster said `running` and recorded nothing, and a larger raster was recorded as a wrong picture. The camera records again when the flow comes back in the right format.
+- The video receivers' NMOS caps always carry the house's `grain_rate`, `frame_width` and `frame_height`, so a controller sees what fits.
+- Fix: with a 1280×720 house the recorded and the played picture were skewed. A v210 line in an MXL grain is padded to 128 bytes (3456 bytes at 1280 pixels); the replay used 3424. 1920 and 3840 pixels are not affected.
+- Fix: with two domain directories of the same id (a mirror and its origin) the replay took the first one, also when the flow was only in the second. It now takes the one with the flow, the origin when both have it.
+- Documentation: a single flow above the house rate (native high frame rate) was never recorded from MXL; it is refused as `rate`. Phased high frame rate is unchanged.
+- New test `tests/integration/inputs.py` (CI): a camera's flow is paused, removed, replaced and moved in 12 ways, flows of another format are refused, 720p, and 1080i25 with record, pause, jog, 100 %, 50 % and −50 % speed.
+
 ## 1.9.1 (2026-12-01)
 
 - A client that reads its answer slowly no longer holds up the web server. Normal HTTP answers were sent from the server's one loop and waited up to 2 s for a client that stopped reading; a few such clients (a laptop asleep, a frozen tab, a slow link) could keep `/livez`, `/readyz` and `/metrics` from answering long enough for the kubelet to restart the pod. Now every answer is queued on its connection and sent as far as the socket takes it, without waiting; a client that takes nothing for 30 s is dropped (log `http_client_dropped` with its address). The web UI's status messages on `/api/v1/events` are queued the same way: a UI is disconnected only when it falls more than 1 MB behind (log `websocket_client_dropped` with its address), not at the first message its connection cannot take at once. An upload's answer is still sent by its own worker thread (2 s limit).

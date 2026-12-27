@@ -6,6 +6,7 @@
 #include "media/format.hpp"
 #include "media/jpeg.hpp"
 #include "media/timebase.hpp"
+#include "media/v210.hpp"
 #include "ops/api.hpp"
 #include "ops/httpserver.hpp"
 #include "record/ring.hpp"
@@ -557,7 +558,7 @@ TEST_CASE("a damaged JPEG fails the decoders instead of ending the process")
         }
     }
     damaged.push_back(badFrame);
-    std::vector<std::uint8_t> v210(static_cast<std::size_t>((64 + 5) / 6 * 16 * 32));
+    std::vector<std::uint8_t> v210(v210Size(64, 32));
     for (auto const& bytes : damaged)
     {
         Frame10 out;

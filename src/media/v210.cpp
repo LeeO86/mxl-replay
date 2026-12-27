@@ -23,8 +23,8 @@ void Frame10::fill(std::uint16_t yValue, std::uint16_t cbValue, std::uint16_t cr
 
 std::size_t v210RowBytes(int width)
 {
-    int const groups = (width + 5) / 6;
-    return static_cast<std::size_t>(groups) * 16u;
+    // As in an MXL grain: 48 pixels in 128 bytes, a line is padded to whole 128 bytes.
+    return static_cast<std::size_t>((width + 47) / 48) * 128u;
 }
 
 std::size_t v210Size(int width, int height)

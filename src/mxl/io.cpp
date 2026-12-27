@@ -32,12 +32,7 @@ VideoInputMode videoInputMode(std::string const& flowDef, VideoFormat const& hou
     auto const* mode = def.get("interlace_mode");
     auto const text = mode != nullptr ? jsonText(*mode) : std::nullopt;
     bool const progressive = !text || *text == "progressive";
-    if (!house.interlaced)
-    {
-        // Progressive house: as 1.7.1 (rate and raster are not checked here yet).
-        return progressive ? VideoInputMode{} : VideoInputMode{false, "interlaced"};
-    }
-    if (!progressive && *text != "interlaced_tff" && *text != "interlaced_bff")
+    if (!progressive && (!house.interlaced || (*text != "interlaced_tff" && *text != "interlaced_bff")))
     {
         return {false, "interlaced"};
     }
@@ -45,7 +40,8 @@ VideoInputMode videoInputMode(std::string const& flowDef, VideoFormat const& hou
     {
         return {false, "interlaced_bff"};
     }
-    // Interlaced house: the flow's frame rate and raster must be the house's, else it would stall.
+    // The flow's frame rate and raster must be the house's: grains are addressed by the house's frame
+    // number and read as pictures of the house's size.
     auto const number = [&def](char const* object, char const* key) -> std::optional<std::int64_t> {
         auto const* parent = object != nullptr ? def.get(object) : &def;
         auto const* value = parent != nullptr ? parent->get(key) : nullptr;
@@ -398,7 +394,7 @@ void MxlBridge::readInput(int camera, int phase)
             return true;
         }
         close(open, pinned);
-        auto const domain = resolveDomain(cfg.scanPath, route.domainId);
+        auto const domain = resolveDomain(cfg.scanPath, route.domainId, route.flowId);
         if (domain)
         {
             open.instance = mxlCreateInstance(domain->path.c_str(), nullptr);
@@ -536,7 +532,7 @@ void MxlBridge::readInput(int camera, int phase)
     // A flow that cannot be recorded (an interlaced one): its route ("<domain>/<flow>") and when it was
     // checked. It is not read; it is checked again once a second, so a writer that makes it again as
     // progressive is recorded.
-    std::string unsupportedFlow;
+    std::string unsupportedFlow, unsupportedReason;
     std::uint64_t unsupportedAtNs = 0;
     // Reads (and encodes) every grain due since the last call; false when nothing was read.
     auto step = [&]() -> bool {
@@ -569,7 +565,7 @@ void MxlBridge::readInput(int camera, int phase)
             input.frame.assign(mode.interlaced ? v210Size(cfg.format.width, cfg.format.height) : 0, 0);
             if (!reason.empty())
             {
-                if (flowKey != unsupportedFlow)
+                if (flowKey != unsupportedFlow || reason != unsupportedReason)
                 {
                     auto fields = where;
                     fields.emplace_back("flow", route.flowId);
@@ -578,6 +574,7 @@ void MxlBridge::readInput(int camera, int phase)
                     engine_.metrics().inc("record_unsupported_total", {{"camera", std::to_string(camera)}, {"reason", reason}});
                 }
                 unsupportedFlow = flowKey;
+                unsupportedReason = reason;
                 unsupportedAtNs = mxlGetTime();
                 close(input, true);
                 watch = InputWatch{watch.timeoutNs};

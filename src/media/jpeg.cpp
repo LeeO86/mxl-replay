@@ -1,5 +1,7 @@
 #include "media/jpeg.hpp"
 
+#include "media/v210.hpp"
+
 #include <jpeglib.h>
 
 #include <algorithm>
@@ -450,7 +452,7 @@ std::vector<std::uint8_t> encodeJpegV210(std::uint8_t const* v210, int width, in
     }
     if (rowBytes <= 0)
     {
-        rowBytes = static_cast<int>(((width + 5) / 6) * 16);
+        rowBytes = static_cast<int>(v210RowBytes(width));
     }
     auto& codec = threadCodec();
     auto& cinfo = codec.encoder;
@@ -561,6 +563,6 @@ bool decodeJpegToV210(std::uint8_t const* data, std::size_t size, int width, int
     {
         return false;
     }
-    return decodeJpegToV210Rows(data, size, width, height, rowBytes > 0 ? rowBytes : static_cast<int>(((width + 5) / 6) * 16), v210);
+    return decodeJpegToV210Rows(data, size, width, height, rowBytes > 0 ? rowBytes : static_cast<int>(v210RowBytes(width)), v210);
 }
 } // namespace replay
