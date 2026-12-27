@@ -53,7 +53,7 @@ spec:
             - name: NMOS_LABEL
               value: MXL Replay
             - name: NMOS_TAGS
-              value: '{"urn:x-srf:production":["example"],"urn:x-srf:function":["replay"]}'
+              value: '{"urn:x-example:production":["example"],"urn:x-example:function":["replay"]}'
             - name: NMOS_HOST_ADDRESS
               valueFrom:
                 fieldRef:

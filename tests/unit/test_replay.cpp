@@ -1171,13 +1171,13 @@ TEST_CASE("platform settings keep aliases and reject bad values")
     env["NMOS_LABEL"] = "Sport Replay";
     env["NMOS_QUERY_ADDRESS"] = "10.0.0.5";
     env["NMOS_QUERY_PORT"] = "4008";
-    env["NMOS_TAGS"] = "{\"urn:x-srf:production\":[\"sport-sa\"],\"urn:x-srf:function\":[\"replay\"]}";
+    env["NMOS_TAGS"] = "{\"urn:x-example:production\":[\"example\"],\"urn:x-example:function\":[\"replay\"]}";
     auto const tagged = loadConfig(env, {});
     CHECK(nodeLabel(tagged.config) == "Sport Replay");
     CHECK(deviceLabel(tagged.config) == "Sport Replay");
     CHECK(tagged.config.nmosQueryAddress == "10.0.0.5");
     CHECK(tagged.config.nmosQueryPort == 4008);
-    CHECK(tagged.config.nmosTags.at("urn:x-srf:production").at(0) == "sport-sa");
+    CHECK(tagged.config.nmosTags.at("urn:x-example:production").at(0) == "example");
 
     std::map<std::string, std::string> alias{{"HOST_ID", "10.9.9.9"}};
     CHECK(loadConfig(alias, {}).config.nmosHostAddress == "10.9.9.9");

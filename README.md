@@ -253,7 +253,7 @@ Prefix `mxl_replay_`. `info{version,mxl_revision,backend}`, `timing_trusted` (0 
 | `git-<sha7>` | every published build |
 | `X.Y.Z`, `X.Y`, `X` | a `vX.Y.Z` release tag |
 
-`nightly-dev` is the only tag that moves. Pull requests build the image and do not push it. On the platform the pod uses the pod network (not the host network), uid/gid 1000, `supplementalGroups: [1000]`, the MXL root at `/Volumes/mxl`, a writable `/config`, and probes on `/livez` and `/readyz`. `deploy/k8s/deployment.yaml` is that shape. `terminationGracePeriodSeconds` is 30, which is longer than `SHUTDOWN_TIMEOUT_S`.
+`nightly-dev` is the only tag that moves. Pull requests build the image and do not push it. On Kubernetes the pod uses the pod network (not the host network), uid/gid 1000, `supplementalGroups: [1000]`, the MXL root at `/Volumes/mxl`, a writable `/config`, and probes on `/livez` and `/readyz`. `deploy/k8s/deployment.yaml` is that shape. `terminationGracePeriodSeconds` is 30, which is longer than `SHUTDOWN_TIMEOUT_S`.
 
 ```bash
 docker run --gpus all \

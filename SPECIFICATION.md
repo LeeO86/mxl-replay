@@ -5,7 +5,7 @@ Repository: `LeeO86/mxl-replay` (name can still change)
 License: **GPL-3.0-or-later** (this repo reuses the algorithm of Futatabi, part of Nageru, GPL-3.0-or-later)
 Aligns with: `LeeO86/mxl-decklink`, `LeeO86/mxl-st2110-gateway`, `LeeO86/mxl-fabrics-agent`,
 `LeeO86/mxl-multiviewer`, `LeeO86/mxl-webrtc-monitor`, `LeeO86/mxl-test-player`,
-`LeeO86/mxl-srt-gateway`, `LeeO86/mxl-color-corrector`, the (private) platform repository
+`LeeO86/mxl-srt-gateway`, `LeeO86/mxl-color-corrector`
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119.
 
@@ -571,7 +571,7 @@ document. There are no secret settings.
     one `MediaStream`, cropped to its tile in every browser: a box with the tile's aspect
     ratio and `overflow: hidden`, the video in it scaled and moved by a CSS transform
     (CSS `object-view-box` crops only in Chrome and Edge).
-- **Preview contract** (platform §11.5 / D-185, as mxl-webrtc-monitor 1.3.0):
+- **Preview contract** (as mxl-webrtc-monitor 1.3.0):
   - `PREVIEW_PUBLISH_URL` (`rtsp://` or `rtsps://` base, no path or credentials): set,
     the mosaic is published there (RTSP over TCP) and no MediaMTX is started; empty, the
     image's MediaMTX runs as a supervised child (restarted 1 s after it exits, doubling to
@@ -748,7 +748,7 @@ Deployment:
   `ofa` module if the Vulkan path needs it — verify and record).
 - Compose demo: registry, two mxl-test-player outputs as "cameras" (motion and
   field-order patterns), the replay, mxl-webrtc-monitor on the channel outputs; and a
-  Kubernetes Deployment that `mxl-poc-platform` can vendor.
+  Kubernetes Deployment that an installation can copy.
 - CI publishes `ghcr.io/leeo86/mxl-replay`: `nightly-dev` and `git-<sha7>` from `main`,
   and `X.Y.Z` / `X.Y` / `X` from a `vX.Y.Z` tag. Labels include
   `org.opencontainers.image.source`, `.revision`, `.licenses`, and `io.dmf.mxl.revision`.
