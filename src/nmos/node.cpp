@@ -187,6 +187,14 @@ void NmosNode::start()
     {
         return;
     }
+    // nmos-cpp goes on without a listener when its port is taken: the other process would answer for this node.
+    for (int const port : {impl_->config.nmosPort, impl_->config.nmosPort + 1})
+    {
+        if (!portFree(port))
+        {
+            throw StartupError(75, "cannot bind NMOS port " + std::to_string(port) + " (NMOS_PORT, and the WebSocket on NMOS_PORT + 1)");
+        }
+    }
     impl_->thread = std::thread([this] {
         try
         {

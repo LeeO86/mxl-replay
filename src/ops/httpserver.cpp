@@ -749,6 +749,20 @@ int HttpServer::port() const
     return impl_->boundPort;
 }
 
+bool portFree(int port)
+{
+    int const fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    int const one = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons(static_cast<std::uint16_t>(port));
+    bool const free = ::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
+    ::close(fd);
+    return free;
+}
+
 int httpGetStatus(std::string const& host, int port, std::string const& path, int timeoutMs)
 {
     int const fd = ::socket(AF_INET, SOCK_STREAM, 0);

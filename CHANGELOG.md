@@ -10,13 +10,16 @@ Contract for MXL media functions: readiness, NMOS, metrics, state files. `docs/c
 - **An IS-05 PATCH on a sender without `master_enable` switched it off on `/active`**, because `/staged` said `false` from the start. `/staged` now says what `/active` says, and the senders are active on IS-04 too.
 - After a restart a restored connection was missing in the receiver's IS-04 `subscription` and on `/staged`. Both now say it.
 - **SIGTERM while the buffer is indexed ends the process at once** (exit 143). In a container it was ignored until the index was done, so Kubernetes waited for its grace period.
+- **A taken `NMOS_PORT` ends the process with exit 75.** Before, the replay started without its NMOS API and said ready, while the other process answered on that port.
 - `/metrics` has a `# TYPE` line for every name, and counters above one million are no longer rounded.
 - New metrics: `mxl_replay_info{version,mxl_revision,backend}`, `mxl_replay_timing_trusted` (also in `/readyz`; 0 and `timing_untrusted` in the log when the host's TAI offset is not 37 s), `mxl_replay_record_invalid_total{camera}` and `mxl_replay_record_audio_missing_total{camera}`.
 - An audio flow that is not 48 kHz is logged once and checked once a second. Before, it was opened and logged for every video frame, 50 lines a second.
-- `routes.json` is synced and replaces the old file only when it is complete. On a full volume the old file stays and `state_write_failed` is logged. It is no longer written while the playout waits.
+- `routes.json` is synced and replaces the old file only when it is complete. On a full volume the old file stays and `state_write_failed` is logged. It is no longer written while the playout waits. A clip, playlist or setting that could not be stored in the catalog is logged as `catalog_write_failed`; before, nothing said so.
+- A widget says "Live updates lost" while its connection is lost.
+- With `MXL_CLEANUP_ON_EXIT` a directory that holds other domains (an MXL root) is never removed, whatever its id.
 - The audio writers tell MXL their real commit size.
 - `/widgets` answers other methods than GET with 405 and `Allow: GET` (was 404).
-- A version tag now creates the GitHub release with the notes, the image digest and the deploy files.
+- A version tag now creates the GitHub release with the notes, the image digest and the deploy files. The manifest must name the image of the tag.
 - New `tests/integration/nmos_state.py` (CI).
 
 ## 1.9.1 (2026-12-01)

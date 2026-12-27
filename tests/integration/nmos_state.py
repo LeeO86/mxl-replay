@@ -159,6 +159,15 @@ def main():
             time.sleep(0.5)
             agree(f"receiver without a sender id, master_enable {enable}")
 
+        env = dict(os.environ, REPLAY_FORMAT="192x108p50", REPLAY_INPUTS="1", REPLAY_CHANNELS="1", REPLAY_BUFFER_HOURS="0.01", WEB_PORT=str(WEB + 6),
+                   REPLAY_STORAGE_DIR=work + "/media2", REPLAY_STATE_DIR=work + "/state2", REPLAY_STORAGE_MIN_MBPS="0", MXL_DOMAIN_SCAN_PATH=root,
+                   NMOS_HOST_ADDRESS="192.0.2.10", NMOS_PORT=str(NMOS), NMOS_SEED="second")
+        try:
+            code = subprocess.run([BIN], env=env, stdout=log, stderr=log, timeout=10, check=False).returncode
+        except subprocess.TimeoutExpired:
+            code = "still running after 10 s"
+        expect("a second instance on the same NMOS_PORT exits 75", code == 75, code)
+
         first = ids()
         expect("exit 143 after SIGTERM", stop(replay) == 143, replay.returncode)
         expect("the output domain is removed", not os.path.exists(root + "/replay"))

@@ -179,6 +179,15 @@ bool removeOwnDomain(std::string const& directory, std::string const& id, std::s
         error = "refusing to remove domain " + existing;
         return false;
     }
+    // A directory that holds other domains is an MXL root.
+    for (auto const& entry : std::filesystem::directory_iterator(directory, ec))
+    {
+        if (std::filesystem::exists(entry.path() / "domain_def.json", ec))
+        {
+            error = "refusing to remove " + directory + ": it contains the domain " + entry.path().filename().string();
+            return false;
+        }
+    }
     std::filesystem::remove_all(directory, ec);
     if (ec)
     {

@@ -59,6 +59,9 @@ jobs:
             fi
             awk -v v="$tag" '$1 == "##" && $2 == v { found = 1 } END { exit !found }' CHANGELOG.md ||
               { echo "::error file=CHANGELOG.md::no section '## ${tag}'"; exit 1; }
+            # The release attaches this file: its image must be the one of the tag.
+            grep -q "image: ghcr.io/leeo86/mxl-replay:${tag}\$" deploy/k8s/deployment.yaml ||
+              { echo "::error file=deploy/k8s/deployment.yaml::the image is not ${tag}"; exit 1; }
             if docker buildx imagetools inspect "${IMAGE}:${tag}" >/dev/null 2>&1; then
               echo "::error::${IMAGE}:${tag} already exists; a release tag is never moved (tag a new version instead)"
               exit 1

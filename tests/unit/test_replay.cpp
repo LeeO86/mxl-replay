@@ -1228,6 +1228,11 @@ TEST_CASE("output domain is created once and only removed when the id matches")
     std::string error;
     CHECK_FALSE(removeOwnDomain(other.string(), "11111111-1111-1111-1111-111111111111", error));
     CHECK(std::filesystem::exists(other));
+    // A directory that holds other domains (an MXL root) stays, whatever its id.
+    ensureOutputDomain((dir / "camera").string(), "44444444-4444-4444-4444-444444444444", 1);
+    CHECK_FALSE(removeOwnDomain(dir.string(), "11111111-1111-1111-1111-111111111111", error));
+    CHECK(std::filesystem::exists(dir / "camera"));
+    std::filesystem::remove_all(dir / "camera");
     CHECK(removeOwnDomain(dir.string(), "11111111-1111-1111-1111-111111111111", error));
     CHECK_FALSE(std::filesystem::exists(dir));
     std::filesystem::remove_all(root);
