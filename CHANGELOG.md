@@ -1,4 +1,23 @@
 # Changelog
+Versions follow [Semantic Versioning](https://semver.org).
+
+## [Unreleased]
+
+Contract for MXL media functions: readiness, NMOS, metrics, state files. `docs/contract-conformance.md` lists every requirement.
+
+- **`/readyz` stays 200 when the registry is lost** after the node was registered once since the start. The body then says `"nmos_registered":false` and the new metric `mxl_replay_nmos_registered` is 0. Before, a registry restart took the replay's web UI and API away on Kubernetes while it recorded and played. The registry is asked in the background, no longer inside the request, where a dead registry held the web server up to 0.5 s for each call.
+- `/readyz` is 503 with `no_output_flows` while a channel's output flows are not open. Before it said ready.
+- **An IS-05 PATCH on a sender without `master_enable` switched it off on `/active`**, because `/staged` said `false` from the start. `/staged` now says what `/active` says, and the senders are active on IS-04 too.
+- After a restart a restored connection was missing in the receiver's IS-04 `subscription` and on `/staged`. Both now say it.
+- **SIGTERM while the buffer is indexed ends the process at once** (exit 143). In a container it was ignored until the index was done, so Kubernetes waited for its grace period.
+- `/metrics` has a `# TYPE` line for every name, and counters above one million are no longer rounded.
+- New metrics: `mxl_replay_info{version,mxl_revision,backend}`, `mxl_replay_timing_trusted` (also in `/readyz`; 0 and `timing_untrusted` in the log when the host's TAI offset is not 37 s), `mxl_replay_record_invalid_total{camera}` and `mxl_replay_record_audio_missing_total{camera}`.
+- An audio flow that is not 48 kHz is logged once and checked once a second. Before, it was opened and logged for every video frame, 50 lines a second.
+- `routes.json` is synced and replaces the old file only when it is complete. On a full volume the old file stays and `state_write_failed` is logged. It is no longer written while the playout waits.
+- The audio writers tell MXL their real commit size.
+- `/widgets` answers other methods than GET with 405 and `Allow: GET` (was 404).
+- A version tag now creates the GitHub release with the notes, the image digest and the deploy files.
+- New `tests/integration/nmos_state.py` (CI).
 
 ## 1.9.1 (2026-12-01)
 

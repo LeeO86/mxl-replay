@@ -170,6 +170,8 @@ Lab check 1.6.0 proposal (A16 GPU 1, image built from the branch, test player ou
 
 `tests/integration/replay.sh` starts the binary with a synthetic camera against a stub Registration and Query API, checks `/livez`, `/readyz` (the node is listed), `/metrics`, a transport command, the UI, and (1.5.0) a TSL red light over UDP and over TCP that plays the paused channel, then sends SIGTERM and checks exit 143, a registration DELETE of the node, and removal of the output domain when libmxl created it.
 
+`tests/integration/nmos_state.py` checks readiness against a registry that is missing, killed and back empty, and that IS-04 and IS-05 say the same: at the start, after PATCHes, after a restart and in another house format.
+
 ## Platform guideline G1–G14
 
 | Item | Status | Evidence |
@@ -180,7 +182,7 @@ Lab check 1.6.0 proposal (A16 GPU 1, image built from the branch, test player ou
 | G4 Registry, no DNS-SD | met | `NMOS_QUERY_*` default to the registry and port + 1. `NMOS_DNS_SD=false` sets `pri`, `highest_pri`, and `authorization_highest_pri` to the maximum integer (`src/nmos/node.cpp:202`). The process starts without an Avahi daemon. |
 | G5 Announce IP addresses | met | `NMOS_HOST_ADDRESS`, with `HOST_ID` kept as an alias when it is an IPv4 literal (`src/config/config.cpp:617`). `href_mode` is addresses only (`src/nmos/node.cpp:197`). The UI WebSocket uses the browser URL, which is the ingress name. |
 | G6 Ports | met | `WEB_PORT`, `NMOS_PORT`, events WebSocket at `NMOS_PORT+1`. Bind failure exits 75 (`src/ops/httpserver.cpp`). 1.4.0: the own MediaMTX in WebRTC mode on `MEDIAMTX_RTSP_PORT` (localhost), `MEDIAMTX_WHEP_PORT`, `MEDIAMTX_HLS_PORT`, `MEDIAMTX_ICE_UDP_PORT`; a collision with the others exits 78 (`src/config/config.cpp`). |
-| G7 Health and metrics | met | `/livez` always, `/readyz` checks the Query API when a registry is set (`src/ops/api.cpp:121`). Metrics prefix `mxl_replay_`. |
+| G7 Health and metrics | met | `/livez` always, `/readyz` waits for the output flows and, when a registry is set, the first registration (`src/ops/api.cpp`; the NMOS node asks the Query API, `src/nmos/node.cpp`). Metrics prefix `mxl_replay_`. |
 | G8 Clean shutdown | met | SIGTERM releases MXL, nulls NMOS resources so DELETEs are sent (`src/nmos/node.cpp:435`), removes only the matching output domain when `MXL_CLEANUP_ON_EXIT=true` (`src/main.cpp:141`), and exits 143. `SHUTDOWN_TIMEOUT_S` defaults to 10. The only child process is the own MediaMTX of the WebRTC preview (1.4.0), stopped on shutdown and sent SIGTERM when the replay dies. |
 | G9 IS-05 | met | Senders carry `mxl_domain_id` and `mxl_flow_id`. Receivers take the connection PATCH. `master_enable: false` stops the reader. Active routes persist in the state directory (`src/app/engine.cpp:1215`). |
 | G10 Config export and import | met | `GET /api/v1/config/export` and `POST /api/v1/config/import` (`src/ops/api.cpp:154`). No secrets to omit. |

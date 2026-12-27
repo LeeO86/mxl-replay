@@ -68,15 +68,33 @@ std::string Metrics::render() const
 {
     std::lock_guard lock{mutex_};
     std::ostringstream out;
-    out << "# TYPE mxl_replay_info gauge\n";
+    // The stream's default of 6 digits rounded counters above a million (a camera's frames after 6 hours).
+    out.precision(15);
+    // One `# TYPE` line before the first series of a name. The map sorts `name_x` before `name{`, so a
+    // name's series can be apart: they are grouped first, as the text format asks for.
+    std::map<std::string, std::vector<std::pair<std::string, double>>> families;
     for (auto const& [name, series] : series_)
     {
-        out << "mxl_replay_" << name << ' ' << series.value << '\n';
+        families[name.substr(0, name.find('{'))].emplace_back(name, series.value);
     }
+    for (auto const& [family, members] : families)
+    {
+        out << "# TYPE mxl_replay_" << family << (family.ends_with("_total") ? " counter\n" : " gauge\n");
+        for (auto const& [name, value] : members)
+        {
+            out << "mxl_replay_" << name << ' ' << value << '\n';
+        }
+    }
+    std::string lastFamily;
     for (auto const& [name, hist] : histograms_)
     {
         auto const brace = name.find('{');
         auto const base = name.substr(0, brace);
+        if (base != lastFamily)
+        {
+            out << "# TYPE mxl_replay_" << base << " histogram\n";
+            lastFamily = base;
+        }
         std::string extra;
         if (brace != std::string::npos && name.size() > brace + 1)
         {

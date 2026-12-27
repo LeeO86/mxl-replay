@@ -47,6 +47,13 @@ void onSignal(int signal)
     gStop.store(true);
 }
 
+// Until the buffer is indexed (minutes for hours of buffer) there is nothing to take down. Without a handler
+// the container's first process ignores SIGTERM.
+void onStartupSignal(int signal)
+{
+    std::_Exit(128 + signal);
+}
+
 std::map<std::string, std::string> environmentMap()
 {
     std::map<std::string, std::string> env;
@@ -73,6 +80,8 @@ int main(int argc, char** argv)
             return 0;
         }
     }
+    std::signal(SIGTERM, onStartupSignal);
+    std::signal(SIGINT, onStartupSignal);
     // Every MXL flow keeps one descriptor per grain (50 for 1 s at 50p): four cameras
     // and four channels (video, audio, ANC each) pass Docker's default soft limit of
     // 1024, and further readers then fail with "Too many open files".
@@ -174,7 +183,16 @@ int main(int argc, char** argv)
                 engine.config().webPort, [&](replay::HttpRequest const& request) { return replay::handleApi(engine, request, indexHtml); }, uploads);
             replay::logInfo("web_listen", {{"port", std::to_string(server.port())}});
         }
+        // MXL time is TAI: with a wrong kernel offset every grain index is off. It is reported, and the start goes on.
+        auto const taiOffset = replay::taiOffsetSeconds();
+        engine.health().timingTrusted = taiOffset == replay::kTaiUtcOffsetS;
+        if (!engine.health().timingTrusted)
+        {
+            replay::logError("timing_untrusted", {{"tai_offset_s", std::to_string(taiOffset)}, {"expected_s", std::to_string(replay::kTaiUtcOffsetS)}});
+        }
         engine.openBuffer();
+        std::signal(SIGTERM, onSignal);
+        std::signal(SIGINT, onSignal);
         // TSL UMD 5.0 tally (SPECIFICATION.md §8.8): a rising red plays a Cued or Paused channel.
         replay::TslListener tsl;
         if (engine.config().tslEnable)
@@ -191,8 +209,6 @@ int main(int argc, char** argv)
         node.start();
         replay::MxlBridge bridge(engine);
         bridge.start();
-        std::signal(SIGTERM, onSignal);
-        std::signal(SIGINT, onSignal);
         auto const period = std::chrono::nanoseconds(replay::framePeriodNs(engine.config().format.rateNum, engine.config().format.rateDen));
         // Each channel renders and writes on its own thread. One thread rendering every
         // channel in turn made four channels late while the GPU was far from busy.

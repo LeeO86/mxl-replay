@@ -463,10 +463,14 @@ std::string configFileJson(std::map<std::string, std::string> const& values)
 
 bool writeConfigFile(std::string const& path, std::map<std::string, std::string> const& values, std::string& error)
 {
+    return writeFileDurably(path, configFileJson(values), error);
+}
+
+bool writeFileDurably(std::string const& path, std::string const& text, std::string& error)
+{
     // Written next to it, synced, and renamed over it, then the directory synced: a crash or a power
     // cut leaves the old file or the new one, never an empty or half one.
     auto const temp = path + ".tmp";
-    auto const text = configFileJson(values);
     int const fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     bool ok = fd >= 0;
     std::size_t done = 0;

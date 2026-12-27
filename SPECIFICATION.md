@@ -537,8 +537,13 @@ WebRTC mode of §8.6 only the clip thumbnails, and `/api/v1/preview/map`); the
 status carries the timecodes the UI shows (§5.5), formatted by the server.
 `/livez`, `/readyz`, `/statusz`, `/metrics` on `WEB_PORT`. HTTP starts before the
 retained segments are indexed: `/livez` answers at once, while `/readyz` and the API stay
-503 until the index is built and, when a registry address is set, until the node is
-visible on the Query API.
+503 until the index is built. `/readyz` then says `no_output_flows` until every channel's
+flows are open and, when a registry address is set, `registering` until the Query API has
+listed the node once since the start. A registry that is lost later does not take readiness
+away: the body has `nmos_registered` (asked every 5 s, not in the request), as the metric
+`nmos_registered`. It never waits for camera inputs. The body also has `timing_trusted`:
+false (and `timing_untrusted` in the log) when the kernel's TAI offset is not 37 s; the
+start goes on.
 `GET /api/v1/config/export` and `POST /api/v1/config/import` exchange one JSON
 document. There are no secret settings.
 
@@ -706,13 +711,16 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
 | `CH<n>_PLAY_ON_TALLY` | true |
 | `CH<n>_IDLE_PLAYLIST` | empty (none; §7) |
 
-Metrics (prefix `mxl_replay_`): per camera `record_fps`, `record_dropped_total`
+Metrics (prefix `mxl_replay_`): `info{version,mxl_revision,backend}`, `timing_trusted`, `nmos_registered`
+(with a registry); per camera `record_fps`, `record_dropped_total`
 (grains the source wrote that were not recorded; grains it never wrote, before it
 started or while it stopped, do not count),
 `storage_write_failed_total` (frames lost to a full disk or an I/O error), `storage_write_failing`
 (1 while they are lost; `write_error` per camera in the status),
 `phase_missing_total`, `record_unsupported_total{camera,reason}` (a routed flow that
-cannot be recorded, once per flow: `interlaced`, 1.7.1; `interlaced_bff`, `interlaced_rate`, `rate`, `raster`, 1.8.0), `buffer_seconds`, `jpeg_encode_seconds`,
+cannot be recorded, once per flow: `interlaced`, 1.7.1; `interlaced_bff`, `interlaced_rate`, `rate`, `raster`, 1.8.0),
+`record_invalid_total` (grains that are invalid or were never completed: not recorded),
+`record_audio_missing_total` (frames stored without audio although an audio flow is connected), `buffer_seconds`, `jpeg_encode_seconds`,
 `record_last_frame_age_seconds` (since the newest recorded frame, counted from the
 process start at most; also `last_frame_age_s` per camera in the status); per channel
 `channel_state`, `speed`, `motion_mode` (info), `late_grains_total`,

@@ -2930,13 +2930,10 @@ void Engine::loadRoutes()
     }
 }
 
-void Engine::saveRoutes() const
+// The content of routes.json (the caller holds mutex_).
+std::string Engine::routesJson() const
 {
-    std::ofstream out(routesPath());
-    if (!out)
-    {
-        return;
-    }
+    std::ostringstream out;
     out << '[';
     bool first = true;
     for (auto const& [key, route] : routes_)
@@ -2959,15 +2956,23 @@ void Engine::saveRoutes() const
             << "\",\"sender_id\":\"" << jsonEscape(route.senderId) << "\",\"state\":\"" << jsonEscape(route.state) << "\"}";
     }
     out << "]\n";
+    return out.str();
 }
 
 void Engine::setRoute(int camera, int phase, bool video, Route route, bool persist)
 {
-    std::lock_guard lock{mutex_};
+    std::lock_guard order{routesFileMutex_};
+    std::unique_lock lock{mutex_};
     routes_[std::to_string(camera) + (video ? "v" : "a") + std::to_string(phase)] = std::move(route);
     if (persist)
     {
-        saveRoutes();
+        auto const text = routesJson();
+        lock.unlock();
+        std::string error;
+        if (!writeFileDurably(routesPath(), text, error))
+        {
+            logError("state_write_failed", {{"error", error}});
+        }
     }
 }
 
@@ -3402,6 +3407,12 @@ void Engine::updateMetrics(std::chrono::steady_clock::time_point now)
         rateAt_ = now;
     }
     metrics_.set("write_bytes_per_second", {}, writeBps_);
+    metrics_.set("info", {{"version", REPLAY_VERSION}, {"mxl_revision", REPLAY_MXL_REVISION}, {"backend", gpu_ ? "gpu" : "cpu"}}, 1);
+    metrics_.set("timing_trusted", {}, health_.timingTrusted ? 1 : 0);
+    if (config_.nmosEnable && !config_.nmosRegistryAddress.empty())
+    {
+        metrics_.set("nmos_registered", {}, health_.nmosRegistered ? 1 : 0);
+    }
     auto const tai = taiNowNs();
     for (std::size_t i = 0; i < cameras_.size(); ++i)
     {

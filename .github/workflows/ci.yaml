@@ -106,6 +106,9 @@ jobs:
           chmod +x tests/integration/replay.sh
           tests/integration/replay.sh build/mxl-replay
 
+      - name: Integration (readiness and NMOS state)
+        run: python3 tests/integration/nmos_state.py build/mxl-replay
+
       - name: Integration (state config.json)
         run: |
           chmod +x tests/integration/state_config.sh

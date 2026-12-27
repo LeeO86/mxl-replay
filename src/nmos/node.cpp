@@ -1,5 +1,6 @@
 #include "nmos/node.hpp"
 
+#include "ops/httpserver.hpp"
 #include "util/logging.hpp"
 
 #include <atomic>
@@ -148,7 +149,8 @@ void addTags(nmos::resource& resource, std::map<std::string, std::vector<std::st
         }
     }
 }
-void restoreReceiver(nmos::resource& connection, Route const& saved)
+// The saved route on IS-05 (/staged and /active) and in the receiver's IS-04 subscription.
+void restoreReceiver(nmos::resource& receiver, nmos::resource& connection, Route const& saved)
 {
     if (saved.senderId.empty() && saved.flowId.empty() && saved.domainId.empty() && !saved.active)
     {
@@ -168,7 +170,14 @@ void restoreReceiver(nmos::resource& connection, Route const& saved)
         {
             params[U("mxl_flow_id")] = web::json::value::string(us(saved.flowId));
         }
+        connection.data[U("staged")][U("transport_params")] = connection.data[U("active")][U("transport_params")];
     }
+    for (auto const* field : {U("master_enable"), U("sender_id")})
+    {
+        connection.data[U("staged")][field] = connection.data[U("active")][field];
+    }
+    receiver.data[U("subscription")][U("active")] = connection.data[U("active")][U("master_enable")];
+    receiver.data[U("subscription")][U("sender_id")] = connection.data[U("active")][U("sender_id")];
 }
 } // namespace
 
@@ -337,10 +346,10 @@ void NmosNode::start()
                         }
                         receiver.data[U("caps")][U("constraint_sets")] = web::json::value_of({interlace});
                         receiver.data[U("caps")][U("version")] = web::json::value::string(nmos::make_version());
-                        nmos::insert_resource(nodeModel.node_resources, std::move(receiver));
                         auto connection = nmos::make_connection_mxl_receiver(us(id), {});
                         connection.data[U("active")][U("master_enable")] = web::json::value::boolean(false);
-                        restoreReceiver(connection, impl_->engine.route(camera.index, phase, true));
+                        restoreReceiver(receiver, connection, impl_->engine.route(camera.index, phase, true));
+                        nmos::insert_resource(nodeModel.node_resources, std::move(receiver));
                         nmos::insert_resource(nodeModel.connection_resources, std::move(connection));
                     }
                     auto const audioId = impl_->ids.audioReceiver(camera.index);
@@ -348,19 +357,25 @@ void NmosNode::start()
                         {nmos::media_types::audio_float32}, nodeModel.settings);
                     audio.data[U("label")] = web::json::value::string(us(camera.label + " Audio"));
                     tagGroup(audio, camera.label, "Audio");
-                    nmos::insert_resource(nodeModel.node_resources, std::move(audio));
                     auto audioConnection = nmos::make_connection_mxl_receiver(us(audioId), {});
                     audioConnection.data[U("active")][U("master_enable")] = web::json::value::boolean(false);
-                    restoreReceiver(audioConnection, impl_->engine.route(camera.index, 1, false));
+                    restoreReceiver(audio, audioConnection, impl_->engine.route(camera.index, 1, false));
+                    nmos::insert_resource(nodeModel.node_resources, std::move(audio));
                     nmos::insert_resource(nodeModel.connection_resources, std::move(audioConnection));
                 }
                 // make_connection_mxl_sender leaves "auto" in /active. A Sender reports its real domain and
                 // flow from the start (BCP-007-03): controllers copy them into the receiver's PATCH.
-                auto const activeParams = [this](nmos::resource& connection, std::string const& flowId) {
+                // /staged and the IS-04 subscription say the same.
+                auto const activeSender = [this](nmos::resource& sender, nmos::resource& connection, std::string const& flowId) {
                     web::json::value leg = web::json::value::object();
                     leg[U("mxl_domain_id")] = web::json::value::string(us(impl_->config.outputDomainId));
                     leg[U("mxl_flow_id")] = web::json::value::string(us(flowId));
-                    connection.data[U("active")][U("transport_params")] = web::json::value::array({leg});
+                    for (auto const* endpoint : {U("active"), U("staged")})
+                    {
+                        connection.data[endpoint][U("transport_params")] = web::json::value::array({leg});
+                        connection.data[endpoint][U("master_enable")] = web::json::value::boolean(true);
+                    }
+                    sender.data[U("subscription")][U("active")] = web::json::value::boolean(true);
                 };
                 for (auto const& channel : impl_->config.channelList)
                 {
@@ -377,11 +392,10 @@ void NmosNode::start()
                     auto sender = nmos::make_sender(us(impl_->ids.videoSender(channel.index)), us(impl_->ids.videoFlow(channel.index, impl_->config.format.token())),
                         nmos::transports::mxl, us(impl_->ids.device), utility::string_t{}, std::vector<utility::string_t>{}, nodeModel.settings);
                     tagGroup(sender, channel.label, "Video");
-                    nmos::insert_resource(nodeModel.node_resources, std::move(sender));
                     auto connection = nmos::make_connection_mxl_sender(us(impl_->ids.videoSender(channel.index)), us(impl_->config.outputDomainId),
                         us(impl_->ids.videoFlow(channel.index, impl_->config.format.token())));
-                    activeParams(connection, impl_->ids.videoFlow(channel.index, impl_->config.format.token()));
-                    connection.data[U("active")][U("master_enable")] = web::json::value::boolean(true);
+                    activeSender(sender, connection, impl_->ids.videoFlow(channel.index, impl_->config.format.token()));
+                    nmos::insert_resource(nodeModel.node_resources, std::move(sender));
                     nmos::insert_resource(nodeModel.connection_resources, std::move(connection));
 
                     std::vector<nmos::channel> audioChannels{{us("Left"), nmos::channel_symbols::L}, {us("Right"), nmos::channel_symbols::R}};
@@ -397,11 +411,10 @@ void NmosNode::start()
                     auto audioSender = nmos::make_sender(us(impl_->ids.audioSender(channel.index)), us(impl_->ids.audioFlow(channel.index)), nmos::transports::mxl,
                         us(impl_->ids.device), utility::string_t{}, std::vector<utility::string_t>{}, nodeModel.settings);
                     tagGroup(audioSender, channel.label, "Audio");
-                    nmos::insert_resource(nodeModel.node_resources, std::move(audioSender));
                     auto audioConnection = nmos::make_connection_mxl_sender(us(impl_->ids.audioSender(channel.index)), us(impl_->config.outputDomainId),
                         us(impl_->ids.audioFlow(channel.index)));
-                    activeParams(audioConnection, impl_->ids.audioFlow(channel.index));
-                    audioConnection.data[U("active")][U("master_enable")] = web::json::value::boolean(true);
+                    activeSender(audioSender, audioConnection, impl_->ids.audioFlow(channel.index));
+                    nmos::insert_resource(nodeModel.node_resources, std::move(audioSender));
                     nmos::insert_resource(nodeModel.connection_resources, std::move(audioConnection));
 
                     // An interlaced video's ANC runs at the field rate (shared MXL interlaced convention).
@@ -419,11 +432,10 @@ void NmosNode::start()
                     auto dataSender = nmos::make_sender(us(impl_->ids.dataSender(channel.index)), us(impl_->ids.dataFlow(channel.index, impl_->config.format.token())),
                         nmos::transports::mxl, us(impl_->ids.device), utility::string_t{}, std::vector<utility::string_t>{}, nodeModel.settings);
                     tagGroup(dataSender, channel.label, "Data");
-                    nmos::insert_resource(nodeModel.node_resources, std::move(dataSender));
                     auto dataConnection = nmos::make_connection_mxl_sender(us(impl_->ids.dataSender(channel.index)), us(impl_->config.outputDomainId),
                         us(impl_->ids.dataFlow(channel.index, impl_->config.format.token())));
-                    activeParams(dataConnection, impl_->ids.dataFlow(channel.index, impl_->config.format.token()));
-                    dataConnection.data[U("active")][U("master_enable")] = web::json::value::boolean(true);
+                    activeSender(dataSender, dataConnection, impl_->ids.dataFlow(channel.index, impl_->config.format.token()));
+                    nmos::insert_resource(nodeModel.node_resources, std::move(dataSender));
                     nmos::insert_resource(nodeModel.connection_resources, std::move(dataConnection));
                 }
                 nodeModel.notify();
@@ -498,8 +510,21 @@ void NmosNode::start()
                 impl_->startDone = true;
             }
             impl_->startCv.notify_all();
+            // Asks the registry's Query API for the node, for /readyz and the metric: often until it has it, then
+            // every 5 s. Not in the /readyz request, which would hold the web server while the registry is away.
+            bool const useRegistry = !impl_->config.nmosRegistryAddress.empty();
+            auto const query = "/x-nmos/query/v1.3/nodes/" + impl_->ids.node;
+            auto& health = impl_->engine.health();
+            auto nextQuery = std::chrono::steady_clock::now();
             while (impl_->running.load())
             {
+                if (useRegistry && std::chrono::steady_clock::now() >= nextQuery)
+                {
+                    bool const registered = httpGetStatus(impl_->config.nmosQueryAddress, impl_->config.nmosQueryPort, query, 500) == 200;
+                    health.nmosRegistered = registered;
+                    health.nmosWasRegistered = health.nmosWasRegistered || registered;
+                    nextQuery = std::chrono::steady_clock::now() + std::chrono::milliseconds(registered ? 5000 : 500);
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
             {

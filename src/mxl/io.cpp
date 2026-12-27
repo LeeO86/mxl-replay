@@ -133,6 +133,7 @@ void MxlBridge::start()
 {
 #if !defined(REPLAY_WITH_MXL)
     logInfo("mxl_disabled", {{"reason", "built without libmxl"}});
+    engine_.health().outputFlows = true;
 #else
     auto const& cfg = engine_.config();
     auto const domain = ensureOutputDomain(cfg.outputDomainDir, cfg.outputDomainId, cfg.historyDurationNs);
@@ -151,6 +152,7 @@ void MxlBridge::start()
     auto const& ids = engine_.ids();
     mxlRational const rate{cfg.format.rateNum, cfg.format.rateDen};
     (void)rate;
+    bool flowsOpen = true;
     for (auto const& channel : cfg.channelList)
     {
         Impl::Writer writer;
@@ -173,14 +175,23 @@ void MxlBridge::start()
         auto audioDef = std::string("{\"id\":\"") + ids.audioFlow(channel.index) + "\",\"format\":\"urn:x-nmos:format:audio\",\"label\":\"" + channel.label +
                         "\",\"tags\":{\"urn:x-nmos:tag:grouphint/v1.0\":[\"" + channel.label +
                         ":Audio\"]},\"media_type\":\"audio/float32\",\"sample_rate\":{\"numerator\":48000,\"denominator\":1},\"channel_count\":2,\"bit_depth\":32}";
-        mxlCreateFlowWriter(impl_->instance, audioDef.c_str(), "{}", &writer.audio, nullptr, &created);
+        // One commit per frame: the hint is the smallest one (1601 of 1601 and 1602 samples at 29.97), so no reader waits longer.
+        auto const commit = 48000LL * cfg.format.rateDen / cfg.format.rateNum;
+        auto const audioOptions = "{\"maxCommitBatchSizeHint\":" + std::to_string(commit) + "}";
+        mxlCreateFlowWriter(impl_->instance, audioDef.c_str(), audioOptions.c_str(), &writer.audio, nullptr, &created);
         // An interlaced video's ANC runs at the field rate (MXL does not double a data flow).
         auto ancDef = std::string("{\"id\":\"") + ids.dataFlow(channel.index, cfg.format.token()) + "\",\"format\":\"urn:x-nmos:format:data\",\"label\":\"" +
                       channel.label + "\",\"tags\":{\"urn:x-nmos:tag:grouphint/v1.0\":[\"" + channel.label +
                       ":Data\"]},\"media_type\":\"video/smpte291\",\"grain_rate\":{\"numerator\":" +
                       std::to_string(cfg.format.rateNum * (cfg.format.interlaced ? 2 : 1)) + ",\"denominator\":" + std::to_string(cfg.format.rateDen) + "}}";
         mxlCreateFlowWriter(impl_->instance, ancDef.c_str(), "{}", &writer.anc, nullptr, &created);
+        flowsOpen = flowsOpen && writer.video != nullptr && writer.audio != nullptr && writer.anc != nullptr;
         impl_->writers.push_back(writer);
+    }
+    engine_.health().outputFlows = flowsOpen;
+    if (!flowsOpen)
+    {
+        logError("mxl_output_flows_failed", {{"dir", cfg.outputDomainDir}});
     }
     active_ = true;
     run_ = true;
@@ -426,6 +437,9 @@ void MxlBridge::readInput(int camera, int phase)
     // Why the last audio read gave no samples: "" (it did), "off" (not routed, or not 48 kHz),
     // "flow_missing" or "no_samples".
     std::string audioProblem;
+    // An audio flow that is not 48 kHz: its route and when it was checked. It is checked again once a second.
+    std::string audioRefused;
+    std::uint64_t audioRefusedAtNs = 0;
     auto audioRoute = [&](Route const& route, std::string const& state) {
         if (state != audioState)
         {
@@ -441,6 +455,12 @@ void MxlBridge::readInput(int camera, int phase)
             close(audio, false);
             audioState.clear();
             audioMisses = 0;
+            audioRefused.clear();
+            return {};
+        }
+        auto const flowKey = route.domainId + "/" + route.flowId;
+        if (flowKey == audioRefused && mxlGetTime() < audioRefusedAtNs + 1000000000ull)
+        {
             return {};
         }
         bool const reopened = audio.reader == nullptr || audio.domainId != route.domainId || audio.flowId != route.flowId;
@@ -457,11 +477,17 @@ void MxlBridge::readInput(int camera, int phase)
             if (mxlFlowReaderGetConfigInfo(audio.reader, &info) != MXL_STATUS_OK || info.common.grainRate.numerator != 48000 ||
                 info.common.grainRate.denominator != 1 || info.continuous.channelCount == 0)
             {
-                logWarn("mxl_audio_unsupported", {{"camera", std::to_string(camera)}, {"flow", route.flowId}, {"reason", "needs 48 kHz float32 audio"}});
+                if (flowKey != audioRefused)
+                {
+                    logWarn("mxl_audio_unsupported", {{"camera", std::to_string(camera)}, {"flow", route.flowId}, {"reason", "needs 48 kHz float32 audio"}});
+                }
+                audioRefused = flowKey;
+                audioRefusedAtNs = mxlGetTime();
                 close(audio, false);
                 audioRoute(route, "unsupported");
                 return {};
             }
+            audioRefused.clear();
         }
         auto const first = audioSamplesUntil(index, cfg.format.rateNum, cfg.format.rateDen, 48000);
         auto const end = audioSamplesUntil(index + 1, cfg.format.rateNum, cfg.format.rateDen, 48000);
@@ -511,6 +537,7 @@ void MxlBridge::readInput(int camera, int phase)
             audioWatch.reset();
             return;
         }
+        engine_.metrics().inc("record_audio_missing_total", {{"camera", std::to_string(camera)}}, samples ? 0 : 1);
         std::uint64_t gap = 0;
         auto const change = audioWatch.frame(samples, &gap);
         if (change == AudioWatch::Change::Stopped)
@@ -525,6 +552,12 @@ void MxlBridge::readInput(int camera, int phase)
     // Logs once when the camera input stops (InputWatch) and again when it resumes.
     InputWatch watch{static_cast<std::uint64_t>(cfg.inputStallS * 1e9)};
     LogFields const where{{"camera", std::to_string(camera)}, {"phase", std::to_string(phase)}};
+    // A grain that is invalid or never completed: not recorded, counted.
+    auto skip = [&] {
+        ++watch.skipped;
+        engine_.metrics().inc("record_invalid_total", {{"camera", std::to_string(camera)}});
+    };
+    engine_.metrics().inc("record_invalid_total", {{"camera", std::to_string(camera)}}, 0);
     auto stalled = [&](bool open) {
         if (watch.idle(mxlGetTime()))
         {
@@ -649,7 +682,7 @@ void MxlBridge::readInput(int camera, int phase)
                 if (mxlFlowReaderGetRuntimeInfo(input.reader, &runtime) == MXL_STATUS_OK && runtime.headIndex > grain &&
                     mxlFlowReaderGetGrainNonBlocking(input.reader, grain, &info, &payload) == MXL_ERR_OUT_OF_RANGE_TOO_EARLY)
                 {
-                    ++watch.skipped;
+                    skip();
                     continue;
                 }
                 input.wait.wait(mxlGetTime());
@@ -690,7 +723,7 @@ void MxlBridge::readInput(int camera, int phase)
             }
             else
             {
-                ++watch.skipped;
+                skip();
             }
         }
         if (!read)

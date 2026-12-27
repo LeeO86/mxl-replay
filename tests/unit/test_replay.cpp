@@ -808,6 +808,9 @@ TEST_CASE("engine answers livez while the buffer is indexed and removes unused c
     engine.openBuffer();
     CHECK(engine.bufferReady());
     request.path = "/readyz";
+    CHECK(handleApi(engine, request, "").status == 503);
+    CHECK(handleApi(engine, request, "").body.find("no_output_flows") != std::string::npos);
+    engine.health().outputFlows = true;
     CHECK(handleApi(engine, request, "").status == 200);
     request.path = "/metrics";
     CHECK(handleApi(engine, request, "").body.find("mxl_replay_storage_write_failed_total{camera=\"1\"} 0") != std::string::npos);
@@ -1046,6 +1049,61 @@ TEST_CASE("clip ids continue after a restart")
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("readyz waits for the first registration, a registry lost later keeps it")
+{
+    auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-readyz";
+    std::filesystem::remove_all(dir);
+    auto const loaded = loadConfig(
+        {{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
+            {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()}, {"REPLAY_STORAGE_MIN_MBPS", "0"},
+            {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}, {"NMOS_REGISTRY_ADDRESS", "127.0.0.1"}},
+        {});
+    Engine engine(loaded.config, loaded.flat);
+    engine.openBuffer();
+    HttpRequest request;
+    request.method = "GET";
+    request.path = "/readyz";
+    engine.health().outputFlows = true;
+    CHECK(handleApi(engine, request, "").status == 503);
+    CHECK(handleApi(engine, request, "").body.find("registering") != std::string::npos);
+    engine.health().nmosRegistered = true;
+    engine.health().nmosWasRegistered = true;
+    CHECK(handleApi(engine, request, "").status == 200);
+    CHECK(handleApi(engine, request, "").body.find("\"nmos_registered\":true") != std::string::npos);
+    engine.health().nmosRegistered = false;
+    CHECK(handleApi(engine, request, "").status == 200);
+    CHECK(handleApi(engine, request, "").body.find("\"nmos_registered\":false") != std::string::npos);
+    request.path = "/metrics";
+    CHECK(handleApi(engine, request, "").body.find("mxl_replay_nmos_registered 0\n") != std::string::npos);
+    request.path = "/widgets";
+    request.method = "POST";
+    CHECK(handleApi(engine, request, "").status == 405);
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("metrics have one TYPE line per name and counters keep every digit")
+{
+    Metrics metrics;
+    metrics.set("frames_total", {{"channel", "1"}}, 12345678);
+    metrics.set("frames_total", {{"channel", "2"}}, 1);
+    metrics.set("frames_total_age", {}, 1.5); // sorts between the two names' series
+    metrics.observe("encode_seconds", {{"stage", "a"}}, 0.004);
+    metrics.observe("encode_seconds", {{"stage", "b"}}, 0.004);
+    auto const text = metrics.render();
+    auto const count = [&](std::string const& part) {
+        int n = 0;
+        for (auto at = text.find(part); at != std::string::npos; at = text.find(part, at + 1))
+        {
+            ++n;
+        }
+        return n;
+    };
+    CHECK(count("mxl_replay_frames_total{channel=\"1\"} 12345678\n") == 1);
+    CHECK(count("# TYPE mxl_replay_frames_total counter\n") == 1);
+    CHECK(count("# TYPE mxl_replay_frames_total_age gauge\n") == 1);
+    CHECK(count("# TYPE mxl_replay_encode_seconds histogram\n") == 1);
+}
+
 TEST_CASE("metrics render the replay prefix")
 {
     Metrics metrics;
@@ -1068,9 +1126,9 @@ TEST_CASE("last-frame age and write rate follow the recorder, and the rate drops
     engine.openBuffer();
     auto const value = [&](std::string const& series) {
         auto const text = engine.metrics().render();
-        auto const at = text.find("mxl_replay_" + series + " ");
+        auto const at = text.find("\nmxl_replay_" + series + " ");
         REQUIRE(at != std::string::npos);
-        return std::stod(text.substr(at + series.size() + 12));
+        return std::stod(text.substr(at + series.size() + 13));
     };
     auto const start = std::chrono::steady_clock::now();
     auto const now = taiNowNs();
