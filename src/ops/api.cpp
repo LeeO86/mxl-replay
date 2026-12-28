@@ -185,6 +185,20 @@ HttpResponse jpeg(std::vector<std::uint8_t> const& bytes, int maxAge = 0)
     return response;
 }
 
+// A picture that is read from the recording storage.
+template <typename Read>
+HttpResponse storedJpeg(Read&& read, int maxAge = 0)
+{
+    try
+    {
+        return jpeg(read(), maxAge);
+    }
+    catch (StorageBusy const& busy)
+    {
+        return error(503, busy.what());
+    }
+}
+
 std::string timecode(Config const& cfg, std::uint64_t ns)
 {
     return formatTimecode(ns, cfg.format.rateNum, cfg.format.rateDen);
@@ -841,11 +855,11 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         {
             return error(404, "unknown camera");
         }
-        return jpeg(engine.cameraPreviewJpeg(camera));
+        return storedJpeg([&] { return engine.cameraPreviewJpeg(camera); });
     }
     if (path.rfind("/api/v1/clips/", 0) == 0 && suffixAfter(path, "/") == "thumbnail.jpg" && method == "GET")
     {
-        return jpeg(engine.clipThumbnailJpeg(pathId(path, "/api/v1/clips/")), 3600);
+        return storedJpeg([&] { return engine.clipThumbnailJpeg(pathId(path, "/api/v1/clips/")); }, 3600);
     }
     if (path.rfind("/api/v1/channels/", 0) == 0 && suffixAfter(path, "/") == "preview.jpg" && method == "GET")
     {

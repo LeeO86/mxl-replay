@@ -3494,22 +3494,42 @@ std::vector<std::uint8_t> Engine::previewJpeg(int channel) const
     return jpeg;
 }
 
-std::vector<std::uint8_t> Engine::storedPreview(int camera, std::uint64_t taiNs) const
+std::vector<std::uint8_t> Engine::storedPreview(std::string const& key, int camera, std::uint64_t taiNs) const
 {
     FrameRing const* ring = nullptr;
     {
         std::lock_guard lock{mutex_};
         ring = ringOf(camera);
     }
-    // The ring has its own lock; the read and the decode run without the engine lock. The
-    // decode is DCT-scaled (a quarter of 1080p), not a full-size decode.
-    auto const stored = ring != nullptr ? ring->findNearest(taiNs) : std::nullopt;
-    Frame10 small;
-    if (!stored || stored->jpeg.empty() || !decodeJpegPreview(stored->jpeg.data(), stored->jpeg.size(), 384, small))
+    if (ring == nullptr)
     {
         return {};
     }
-    return encodeJpeg422(small, kPreviewQuality);
+    // The web server has one thread, which also answers /livez: it waits a moment for the storage, and not at all
+    // while the read before still hangs.
+    std::lock_guard one{pictureMutex_};
+    if (picture_.valid() && picture_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+    {
+        throw StorageBusy();
+    }
+    picture_ = std::async(std::launch::async, [this, ring, key, taiNs]() -> std::vector<std::uint8_t> {
+        // The ring has its own lock; the read and the decode run without the engine lock. The
+        // decode is DCT-scaled (a quarter of 1080p), not a full-size decode.
+        auto const stored = ring->findNearest(taiNs);
+        Frame10 small;
+        if (!stored || stored->jpeg.empty() || !decodeJpegPreview(stored->jpeg.data(), stored->jpeg.size(), 384, small))
+        {
+            return {};
+        }
+        auto jpeg = encodeJpeg422(small, kPreviewQuality);
+        keepPreview(key, jpeg);
+        return jpeg;
+    });
+    if (picture_.wait_for(std::chrono::milliseconds(300)) != std::future_status::ready)
+    {
+        throw StorageBusy();
+    }
+    return picture_.get();
 }
 
 std::vector<std::uint8_t> Engine::cameraPreviewJpeg(int camera) const
@@ -3529,12 +3549,7 @@ std::vector<std::uint8_t> Engine::cameraPreviewJpeg(int camera) const
         auto const* ring = ringOf(camera);
         newest = ring != nullptr ? ring->newestNs() : 0;
     }
-    auto jpeg = newest == 0 ? std::vector<std::uint8_t>{} : storedPreview(camera, newest);
-    if (!jpeg.empty())
-    {
-        keepPreview(key, jpeg);
-    }
-    return jpeg;
+    return newest == 0 ? std::vector<std::uint8_t>{} : storedPreview(key, camera, newest);
 }
 
 std::vector<std::uint8_t> Engine::clipThumbnailJpeg(std::string const& id) const
@@ -3559,12 +3574,7 @@ std::vector<std::uint8_t> Engine::clipThumbnailJpeg(std::string const& id) const
     {
         return cached;
     }
-    auto jpeg = storedPreview(camera, frame);
-    if (!jpeg.empty())
-    {
-        keepPreview(key, jpeg);
-    }
-    return jpeg;
+    return storedPreview(key, camera, frame);
 }
 
 void Engine::setPreviewMosaic(PreviewMosaic* mosaic)
@@ -3860,6 +3870,7 @@ std::vector<float> Engine::readAuxSamples(std::string const& source, ClipRef con
     }
     if (source.rfind(kAudioItemPrefix, 0) == 0)
     {
+        StorageWait const waiting;
         auto const path = audioItemPath(source);
         int const fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
         if (fd >= 0)
