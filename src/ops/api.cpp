@@ -420,7 +420,12 @@ std::string nmosJson(Engine& engine)
         out << (i > 0 ? "," : "") << "{\"channel\":" << channel.index << ",\"label\":\"" << jsonEscape(channel.label) << "\",\"video_sender\":\""
             << ids.videoSender(channel.index) << "\",\"video_flow\":\"" << ids.videoFlow(channel.index, cfg.format.token()) << "\",\"audio_sender\":\""
             << ids.audioSender(channel.index) << "\",\"audio_flow\":\"" << ids.audioFlow(channel.index) << "\",\"data_sender\":\""
-            << ids.dataSender(channel.index) << "\",\"data_flow\":\"" << ids.dataFlow(channel.index, cfg.format.token()) << "\"}";
+            << ids.dataSender(channel.index) << "\",\"data_flow\":\"" << ids.dataFlow(channel.index, cfg.format.token()) << '"';
+        for (auto const kind : kSenderKinds)
+        {
+            out << ",\"" << senderKindName(kind) << "_enabled\":" << (engine.senderEnabled(channel.index, kind) ? "true" : "false");
+        }
+        out << '}';
     }
     out << "],\"domain_id\":\"" << jsonEscape(cfg.outputDomainId) << "\"}";
     return out.str();
@@ -704,7 +709,9 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
     auto const period = framePeriodNs(engine.config().format.rateNum, engine.config().format.rateDen);
     if (path == "/livez")
     {
-        return json(200, "{\"status\":\"ok\"}");
+        // Not the registry, a camera, a client or the preview: only a media thread that stands still is a reason to restart.
+        auto const thread = engine.health().threads.stalled();
+        return thread.empty() ? json(200, "{\"status\":\"ok\"}") : json(503, "{\"status\":\"stalled\",\"thread\":\"" + jsonEscape(thread) + "\"}");
     }
     // The retained segments are indexed after HTTP starts; until then only /livez works.
     if (!engine.bufferReady())

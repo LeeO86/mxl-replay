@@ -73,6 +73,7 @@ const stateKind = (s) => ({ running: "ok", waiting: "warn", unsupported: "bad" }
             <th>Channel</th>
             <th>Essence</th>
             <th>Sender id</th>
+            <th>State</th>
             <th>Flow id</th>
           </tr>
         </thead>
@@ -82,6 +83,7 @@ const stateKind = (s) => ({ running: "ok", waiting: "warn", unsupported: "bad" }
               <td>{{ kind === "video" ? s.label : "" }}</td>
               <td>{{ kind }}</td>
               <td><code>{{ s[`${kind}_sender`] }}</code></td>
+              <td><Pill :text="s[`${kind}_enabled`] ? 'on' : 'off by NMOS'" :kind="s[`${kind}_enabled`] ? 'ok' : 'warn'" /></td>
               <td><code>{{ s[`${kind}_flow`] }}</code></td>
             </tr>
           </template>

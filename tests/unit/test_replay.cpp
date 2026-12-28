@@ -2126,3 +2126,61 @@ TEST_CASE("the recorder's route state never overwrites an IS-05 activation that 
     engine.reset();
     std::filesystem::remove_all(dir);
 }
+
+TEST_CASE("livez: a media thread that makes no pass for 10 s, not one that has not started or is stopping")
+{
+    ThreadWatch watch;
+    auto const start = ThreadWatch::Clock::now();
+    CHECK(watch.stalled(start + std::chrono::hours(1)).empty());
+    watch.beat("playout 1", start);
+    watch.beat("camera 1", start);
+    CHECK(watch.stalled(start + std::chrono::seconds(10)).empty());
+    watch.beat("camera 1", start + std::chrono::seconds(9));
+    CHECK(watch.stalled(start + std::chrono::seconds(11)) == "playout 1");
+    watch.beat("playout 1", start + std::chrono::seconds(12));
+    CHECK(watch.stalled(start + std::chrono::seconds(12)).empty());
+    watch.stop();
+    CHECK(watch.stalled(start + std::chrono::hours(1)).empty());
+
+    auto const dir = freshDir("mxl-replay-livez");
+    Engine engine(loadConfig({{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
+                                 {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
+                                 {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"NMOS_HOST_ADDRESS", "192.0.2.10"}},
+        {})
+                      .config);
+    HttpRequest request;
+    request.method = "GET";
+    request.path = "/livez";
+    CHECK(handleApi(engine, request, "").status == 200);
+    engine.health().threads.beat("playout 1", ThreadWatch::Clock::now() - std::chrono::seconds(11));
+    auto const answer = handleApi(engine, request, "");
+    CHECK(answer.status == 503);
+    CHECK(answer.body.find("\"playout 1\"") != std::string::npos);
+}
+
+TEST_CASE("a sender that is switched off stays off after a restart, without NMOS every sender is on")
+{
+    auto const dir = freshDir("mxl-replay-senders");
+    std::map<std::string, std::string> env{{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "2"}, {"REPLAY_BUFFER_HOURS", "0.01"},
+        {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()}, {"REPLAY_STORAGE_MIN_MBPS", "0"},
+        {"NMOS_HOST_ADDRESS", "192.0.2.10"}};
+    {
+        Engine engine(loadConfig(env, {}).config);
+        auto const seen = engine.waitForSenders(0, std::chrono::milliseconds(0));
+        engine.setSender(2, SenderKind::Audio, false, "192.0.2.20");
+        engine.setSender(1, SenderKind::Video, false, "192.0.2.20");
+        engine.setSender(1, SenderKind::Video, true, "192.0.2.20");
+        CHECK(engine.waitForSenders(seen, std::chrono::seconds(10)) == seen + 3);
+        engine.setSender(1, SenderKind::Video, true, "192.0.2.20");
+        CHECK(engine.waitForSenders(seen, std::chrono::seconds(10)) == seen + 3);
+    }
+    {
+        Engine engine(loadConfig(env, {}).config);
+        CHECK_FALSE(engine.senderEnabled(2, SenderKind::Audio));
+        CHECK(engine.senderEnabled(2, SenderKind::Video));
+        CHECK(engine.senderEnabled(1, SenderKind::Video));
+        CHECK(engine.statusJson().find("\"senders\":{\"video\":true,\"audio\":false,\"data\":true}") != std::string::npos);
+    }
+    env["NMOS_ENABLE"] = "false";
+    CHECK(Engine(loadConfig(env, {}).config).senderEnabled(2, SenderKind::Audio));
+}

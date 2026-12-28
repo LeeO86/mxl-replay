@@ -76,4 +76,14 @@ NmosIds makeNmosIds(std::string const& seed)
     ids.domain = nameFor(seed, "domain");
     return ids;
 }
+
+char const* senderKindName(SenderKind kind)
+{
+    return kind == SenderKind::Video ? "video" : kind == SenderKind::Audio ? "audio" : "data";
+}
+
+std::string NmosIds::sender(int channel, SenderKind kind) const
+{
+    return kind == SenderKind::Video ? videoSender(channel) : kind == SenderKind::Audio ? audioSender(channel) : dataSender(channel);
+}
 } // namespace replay
