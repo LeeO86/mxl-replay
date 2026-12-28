@@ -71,8 +71,12 @@ jobs:
             # The release attaches this file: its image must be the one of the tag.
             grep -q "image: ghcr.io/leeo86/mxl-replay:${tag}\$" deploy/k8s/deployment.yaml ||
               { echo "::error file=deploy/k8s/deployment.yaml::the image is not ${tag}"; exit 1; }
-            if docker buildx imagetools inspect "${IMAGE}:${tag}" >/dev/null 2>&1; then
+            if answer="$(docker buildx imagetools inspect "${IMAGE}:${tag}" 2>&1)"; then
               echo "::error::${IMAGE}:${tag} already exists; a release tag is never moved (tag a new version instead)"
+              exit 1
+            elif ! grep -qF "${IMAGE}:${tag}: not found" <<<"$answer"; then
+              # A registry that is down or refuses says nothing about the image: no push.
+              echo "::error::cannot tell whether ${IMAGE}:${tag} exists: $(tail -n 1 <<<"$answer")"
               exit 1
             fi
             echo "version=$tag" >> "$GITHUB_OUTPUT"
