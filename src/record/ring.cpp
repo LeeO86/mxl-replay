@@ -288,27 +288,36 @@ struct FrameRing::Impl
         return &segments.rbegin()->second;
     }
 
-    int readFd(std::uint32_t seq) const
+    // The caller closes the descriptor: it stays valid when the cache closes its own or the segment is deleted.
+    // Opening a file releases `lock` meanwhile: a storage that hangs must not hold up the index.
+    int readFd(std::uint32_t seq, std::unique_lock<std::mutex>& lock) const
     {
-        for (auto it = readFds.begin(); it != readFds.end(); ++it)
-        {
-            if (it->first == seq)
+        auto const cached = [&] {
+            auto const it = std::find_if(readFds.begin(), readFds.end(), [&](auto const& item) { return item.first == seq; });
+            if (it != readFds.end())
             {
                 readFds.splice(readFds.begin(), readFds, it);
-                return it->second;
             }
+            return it != readFds.end();
+        };
+        if (cached())
+        {
+            return ::fcntl(readFds.front().second, F_DUPFD_CLOEXEC, 0);
         }
         auto const segment = segments.find(seq);
         if (segment == segments.end())
         {
             return -1;
         }
-        int const fd = ::open(segment->second.path.c_str(), O_RDONLY | O_CLOEXEC);
-        if (fd < 0)
+        auto const path = segment->second.path;
+        lock.unlock();
+        int const fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        lock.lock();
+        if (fd < 0 || segments.count(seq) == 0 || cached())
         {
-            return -1;
+            return fd;
         }
-        readFds.emplace_front(seq, fd);
+        readFds.emplace_front(seq, ::fcntl(fd, F_DUPFD_CLOEXEC, 0));
         if (readFds.size() > kReadDescriptors)
         {
             ::close(readFds.back().second);
@@ -330,14 +339,11 @@ struct FrameRing::Impl
         }
     }
 
-    // Reads `entry` (held under `lock`) and releases the lock before the reads: they use a
-    // duplicate descriptor, which stays valid when the cache closes its own or the segment
-    // is deleted.
+    // Reads `entry` (held under `lock`) and releases the lock before the reads.
     std::optional<StoredFrame> load(Entry const& entry, std::unique_lock<std::mutex>& lock, bool withJpeg) const
     {
         Entry const copy = entry;
-        int const cached = readFd(copy.segment);
-        int const fd = cached < 0 ? -1 : ::fcntl(cached, F_DUPFD_CLOEXEC, 0);
+        int const fd = readFd(copy.segment, lock);
         lock.unlock();
         if (fd < 0)
         {
@@ -800,6 +806,7 @@ std::uint64_t FrameRing::prefetch(std::uint64_t fromNs, std::uint64_t toNs) cons
     // One byte range per segment: a segment's frames are stored one after the other.
     struct Range
     {
+        std::uint32_t segment = 0;
         int fd = -1;
         std::uint64_t begin = 0;
         std::uint64_t end = 0;
@@ -807,18 +814,19 @@ std::uint64_t FrameRing::prefetch(std::uint64_t fromNs, std::uint64_t toNs) cons
     std::vector<Range> ranges;
     {
         std::unique_lock lock{d.mutex};
-        std::uint32_t segment = 0;
         for (auto it = d.lower(fromNs); it != d.index.end() && it->taiNs <= toNs; ++it)
         {
             auto const end = it->offset + kRecordHeaderBytes + payload(*it);
-            if (!ranges.empty() && it->segment == segment)
+            if (!ranges.empty() && it->segment == ranges.back().segment)
             {
                 ranges.back().end = std::max(ranges.back().end, end);
                 continue;
             }
-            int const cached = d.readFd(it->segment);
-            segment = it->segment;
-            ranges.push_back({cached < 0 ? -1 : ::fcntl(cached, F_DUPFD_CLOEXEC, 0), it->offset, end});
+            ranges.push_back({it->segment, -1, it->offset, end});
+        }
+        for (auto& range : ranges)
+        {
+            range.fd = d.readFd(range.segment, lock);
         }
     }
     std::uint64_t read = 0;

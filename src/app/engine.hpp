@@ -25,10 +25,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -100,6 +102,13 @@ private:
     std::map<std::string, std::shared_ptr<WatchedThread>> threads_;
     bool stopped_ = false;
     std::string logged_;
+};
+
+// The recording storage does not answer (a picture for the UI): the API says 503.
+class StorageBusy : public std::runtime_error
+{
+public:
+    StorageBusy() : std::runtime_error("the recording storage does not answer") {}
 };
 
 class Engine
@@ -262,6 +271,7 @@ public:
     // newest recorded frame (1 s) and a clip's IN frame (until IN changes), decoded at 1/2–1/8
     // scale. Empty when there is no such channel, camera, clip or frame.
     [[nodiscard]] std::vector<std::uint8_t> previewJpeg(int channel) const;
+    // These two read the storage: StorageBusy when it does not answer in time.
     [[nodiscard]] std::vector<std::uint8_t> cameraPreviewJpeg(int camera) const;
     [[nodiscard]] std::vector<std::uint8_t> clipThumbnailJpeg(std::string const& id) const;
     [[nodiscard]] bool gpuInterpolate() const;
@@ -480,7 +490,7 @@ private:
     // entry being played, which brings its own speed and end action. Lock held.
     void cueClip(int channel, ClipRef const& clip, PlaylistEntry const* entry);
     // The stored frame nearest taiNs as a small JPEG (decodeJpegPreview); empty when there is none.
-    [[nodiscard]] std::vector<std::uint8_t> storedPreview(int camera, std::uint64_t taiNs) const;
+    [[nodiscard]] std::vector<std::uint8_t> storedPreview(std::string const& key, int camera, std::uint64_t taiNs) const;
     // A preview made less than `maxAge` ago (zero: any age), or empty.
     [[nodiscard]] std::vector<std::uint8_t> recentPreview(std::string const& key, std::chrono::milliseconds maxAge) const;
     void keepPreview(std::string const& key, std::vector<std::uint8_t> const& jpeg) const;
@@ -560,9 +570,12 @@ private:
     std::unique_ptr<ReadAhead> readAhead_;
 
     // Read once a second by a thread of its own: a storage that hangs must not hold up the status, and with it
-    // the playout. Last member, so it ends before the others.
+    // the playout. Last members, so they end before the others.
     void readFreeBytes();
     std::atomic<std::uint64_t> freeBytes_{0};
     std::jthread freeBytesThread_;
+    // The stored picture being read for the UI, one at a time and not on the web server's thread.
+    mutable std::mutex pictureMutex_;
+    mutable std::future<std::vector<std::uint8_t>> picture_;
 };
 } // namespace replay

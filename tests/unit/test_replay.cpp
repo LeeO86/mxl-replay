@@ -2305,6 +2305,10 @@ TEST_CASE("domain and flow ids are compared as UUIDs, not as text")
     CHECK(resolveDomain(dir.string(), id, flow).has_value());
     CHECK(ensureOutputDomain((dir / "cam").string(), id, 200000000).status == DomainStatus::Ready);
     CHECK(plainUuid("no uuid") == "no uuid");
+    std::filesystem::remove_all(dir / "cam" / (flow + ".mxl-flow"));
+    std::string error;
+    CHECK(removeOwnDomain((dir / "cam").string(), id, error));
+    CHECK_FALSE(std::filesystem::exists(dir / "cam"));
 }
 
 TEST_CASE("a sender that is switched off stays off after a restart, without NMOS every sender is on")

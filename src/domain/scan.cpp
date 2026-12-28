@@ -205,7 +205,7 @@ bool removeOwnDomain(std::string const& directory, std::string const& id, std::s
         return false;
     }
     auto const existing = jsonString(fileText(def), "id");
-    if (existing != id)
+    if (plainUuid(existing) != plainUuid(id))
     {
         error = "refusing to remove domain " + existing;
         return false;

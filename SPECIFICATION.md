@@ -550,7 +550,8 @@ status carries the timecodes the UI shows (§5.5), formatted by the server.
 retained segments are indexed: `/livez` answers at once (and 503 when a playout or camera reader
 thread made no pass for 10 s: `{"status":"stalled","thread":"playout 1"}`, log
 `media_thread_stalled`; a thread counts from its first pass on, and not while the replay stops or while
-it waits for the recording storage), while `/readyz` and the API stay
+it waits for the recording storage; the pictures the UI asks for are read by a thread of their own, one at a
+time, and answer 503 after 0.3 s), while `/readyz` and the API stay
 503 until the index is built. `/readyz` then says `no_output_flows` until the flows
 of every sender that is on are open (a flow that could not be opened is tried again every second) and, when a registry address is set, `registering` until the Query API has
 listed the node once since the start. A registry that is lost later does not take readiness
