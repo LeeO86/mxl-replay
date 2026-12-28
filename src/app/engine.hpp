@@ -124,6 +124,8 @@ public:
     void scrubFrames(int channel, int frames);
     void scrubSeconds(int channel, double seconds);
     void setPosition(int channel, std::uint64_t taiNs);
+    // DecodeAhead::settle of a channel (tests).
+    bool settleDecodeAhead(int channel) { return channels_.at(static_cast<std::size_t>(channel - 1)).decodeAhead->settle(std::chrono::seconds(10)); }
     void markIn(int channel);
     void markOut(int channel);
     void gotoIn(int channel);

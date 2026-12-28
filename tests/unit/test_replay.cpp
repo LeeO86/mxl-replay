@@ -1271,6 +1271,14 @@ TEST_CASE("config export is json and import restores a clip")
     CHECK(engine.clips().size() == 1);
     CHECK(engine.clips()[0].name == "goal");
     CHECK(std::filesystem::exists(dir / "state" / "config.json"));
+    // An id is checked before anything is taken over.
+    for (std::string const id : {"..", "a/b", "a b"})
+    {
+        CHECK_FALSE(engine.importConfigJson(R"({"settings":{"CH1_LABEL":"X"},"clips":[{"id":")" + id + R"(","camera":1}]})").ok);
+        CHECK_FALSE(engine.importConfigJson(R"({"playlists":[{"id":")" + id + R"("}]})").ok);
+    }
+    CHECK(engine.clips().size() == 1);
+    CHECK(engine.config().channelList[0].label == "PVW");
     std::filesystem::remove_all(dir);
 }
 

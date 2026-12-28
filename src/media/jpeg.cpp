@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <csetjmp>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -45,6 +46,21 @@ bool decodableSize(jpeg_decompress_struct const& cinfo)
 {
     return cinfo.image_width <= 16384 && cinfo.image_height <= 16384 &&
            static_cast<std::uint64_t>(cinfo.image_width) * cinfo.image_height <= 40000000ull;
+}
+
+// Three components, 4:2:2: two luma samples to each chroma sample in a line, no vertical subsampling. The raw
+// decoders below size their rows for this and nothing else.
+bool is422(jpeg_decompress_struct const& cinfo)
+{
+    auto const* c = cinfo.comp_info;
+    return cinfo.num_components == 3 && cinfo.jpeg_color_space == JCS_YCbCr && c[0].h_samp_factor == 2 && c[0].v_samp_factor == 1 &&
+           c[1].h_samp_factor == 1 && c[1].v_samp_factor == 1 && c[2].h_samp_factor == 1 && c[2].v_samp_factor == 1;
+}
+
+// libjpeg writes raw rows in whole blocks: a 4:2:2 line is filled up to 16 luma samples.
+int rawWidth(int width)
+{
+    return (width + 15) / 16 * 16;
 }
 
 std::uint8_t to8(std::uint16_t sample)
@@ -329,30 +345,32 @@ bool decodeJpeg422(std::uint8_t const* data, std::size_t size, Frame10& frame)
         jpeg_destroy_decompress(&cinfo);
         return false;
     }
+    if (!is422(cinfo) || cinfo.image_width % 2 != 0)
+    {
+        // An uploaded still in another chroma format: libjpeg converts it (false when it cannot, e.g. grey or CMYK).
+        jpeg_destroy_decompress(&cinfo);
+        return decodeJpegPreview(data, size, std::numeric_limits<int>::max(), frame);
+    }
     cinfo.raw_data_out = TRUE;
     cinfo.out_color_space = JCS_YCbCr;
     jpeg_start_decompress(&cinfo);
     int const width = static_cast<int>(cinfo.output_width);
     int const height = static_cast<int>(cinfo.output_height);
-    if (width < 2 || (width % 2) != 0 || cinfo.num_components < 3)
-    {
-        jpeg_destroy_decompress(&cinfo);
-        return false;
-    }
     frame.allocate(width, height);
     int const cw = width / 2;
+    int const rowWidth = rawWidth(width);
     int const mcu = static_cast<int>(cinfo.max_v_samp_factor) * DCTSIZE;
-    yPlane.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(mcu));
-    cbPlane.resize(static_cast<std::size_t>(cw) * static_cast<std::size_t>(mcu));
+    yPlane.resize(static_cast<std::size_t>(rowWidth) * static_cast<std::size_t>(mcu));
+    cbPlane.resize(static_cast<std::size_t>(rowWidth / 2) * static_cast<std::size_t>(mcu));
     crPlane.resize(cbPlane.size());
     yRows.resize(static_cast<std::size_t>(mcu));
     cbRows.resize(static_cast<std::size_t>(mcu));
     crRows.resize(static_cast<std::size_t>(mcu));
     for (int i = 0; i < mcu; ++i)
     {
-        yRows[static_cast<std::size_t>(i)] = yPlane.data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(width);
-        cbRows[static_cast<std::size_t>(i)] = cbPlane.data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(cw);
-        crRows[static_cast<std::size_t>(i)] = crPlane.data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(cw);
+        yRows[static_cast<std::size_t>(i)] = yPlane.data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(rowWidth);
+        cbRows[static_cast<std::size_t>(i)] = cbPlane.data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(rowWidth / 2);
+        crRows[static_cast<std::size_t>(i)] = crPlane.data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(rowWidth / 2);
     }
     JSAMPARRAY planes[3] = {yRows.data(), cbRows.data(), crRows.data()};
     while (cinfo.output_scanline < cinfo.output_height)
@@ -520,8 +538,7 @@ bool decodeJpegToV210Rows(std::uint8_t const* data, std::size_t size, int width,
         jpeg_abort_decompress(&cinfo);
         return false;
     }
-    if (static_cast<int>(cinfo.image_width) != width || static_cast<int>(cinfo.image_height) != height || cinfo.num_components < 3 ||
-        cinfo.max_v_samp_factor != 1 || cinfo.comp_info[0].h_samp_factor != 2)
+    if (static_cast<int>(cinfo.image_width) != width || static_cast<int>(cinfo.image_height) != height || !is422(cinfo))
     {
         jpeg_abort_decompress(&cinfo);
         return false;
@@ -529,17 +546,17 @@ bool decodeJpegToV210Rows(std::uint8_t const* data, std::size_t size, int width,
     cinfo.raw_data_out = TRUE;
     cinfo.out_color_space = JCS_YCbCr;
     jpeg_start_decompress(&cinfo);
-    int const cw = width / 2;
+    int const rowWidth = rawWidth(width);
     int const mcu = static_cast<int>(cinfo.max_v_samp_factor) * DCTSIZE;
-    codec.rows(width, mcu);
+    codec.rows(rowWidth, mcu);
     JSAMPROW yRows[DCTSIZE];
     JSAMPROW cbRows[DCTSIZE];
     JSAMPROW crRows[DCTSIZE];
     for (int i = 0; i < mcu; ++i)
     {
-        yRows[i] = codec.y.data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(width);
-        cbRows[i] = codec.cb.data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(cw);
-        crRows[i] = codec.cr.data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(cw);
+        yRows[i] = codec.y.data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(rowWidth);
+        cbRows[i] = codec.cb.data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(rowWidth / 2);
+        crRows[i] = codec.cr.data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(rowWidth / 2);
     }
     JSAMPARRAY planes[3] = {yRows, cbRows, crRows};
     while (cinfo.output_scanline < cinfo.output_height)

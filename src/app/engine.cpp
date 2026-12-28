@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -3077,6 +3078,21 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             {
                 merged[key] = value.text;
                 state[key] = value.text;
+            }
+        }
+        // A clip's id is also the name of its folder in the library.
+        for (auto const* list : {"clips", "playlists"})
+        {
+            auto const* items = doc.get(list);
+            for (auto const& item : items != nullptr ? items->items : std::vector<Json>{})
+            {
+                auto const* field = item.get("id");
+                auto const id = field != nullptr ? jsonText(*field).value_or(std::string{}) : std::string{};
+                if (!std::all_of(id.begin(), id.end(), [](unsigned char c) { return std::isalnum(c) != 0 || c == '-' || c == '_'; }))
+                {
+                    result.error = std::string(list) + ": an id may have letters, digits, - and _ only";
+                    return result;
+                }
             }
         }
         auto const loaded = loadConfig({}, {}, merged);

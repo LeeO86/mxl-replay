@@ -86,6 +86,8 @@ public:
     // does not reuse it) until give().
     Take take(AheadFrame const& frame, std::chrono::nanoseconds maxWait);
     void give(int slot);
+    // Waits until every planned frame was tried; false after `maxWait`. For tests.
+    bool settle(std::chrono::nanoseconds maxWait);
 
 private:
     enum class State

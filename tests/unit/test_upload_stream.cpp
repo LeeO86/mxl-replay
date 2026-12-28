@@ -19,6 +19,9 @@ extern "C"
 #include <libavformat/avformat.h>
 }
 
+#include <cstdio>
+#include <jpeglib.h>
+
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -27,6 +30,7 @@ extern "C"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -533,6 +537,131 @@ TEST_CASE("http server checks upload requests: length, chunked, one at a time, 1
                         "failed 999 507 no room", "failed 999 507 no room", "started 5", "started 4", "failed 4 409 an upload is already running; try again when it is stored",
                         "started 100000", "failed 100000 0 the body stopped arriving"});
     std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("the next upload may start while a client still reads the answer of the last one")
+{
+    auto const dir = freshUploadDir("mxl-replay-body-slot");
+    HttpBodyFiles files;
+    files.match = [](std::string const& method, std::string const& path) { return method == "POST" && path == "/upload"; };
+    files.directory = dir.string();
+    files.maxActive = 1;
+    std::atomic<int> handled{0};
+    HttpServer server;
+    server.start(
+        0,
+        [&](HttpRequest const& request) {
+            HttpResponse response;
+            response.body = request.query == "big" ? std::string(32 * 1024 * 1024, 'x') : "ok";
+            ++handled;
+            return response;
+        },
+        files);
+    // A client that does not read its 32 MB answer.
+    int const fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(static_cast<std::uint16_t>(server.port()));
+    REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+    std::string const request = "POST /upload?big HTTP/1.1\r\nContent-Length: 4\r\n\r\nabcd";
+    REQUIRE(::send(fd, request.data(), request.size(), 0) == static_cast<ssize_t>(request.size()));
+    char first = 0;
+    REQUIRE(::recv(fd, &first, 1, 0) == 1); // the answer has begun
+    CHECK(httpRequest(server.port(), "POST /upload HTTP/1.1\r\nContent-Length: 4", "abcd").find("200 OK") != std::string::npos);
+    CHECK(handled.load() == 2);
+    ::close(fd);
+    server.stop();
+    std::filesystem::remove_all(dir);
+}
+
+namespace
+{
+// Four colour bars, each a quarter of the width, as a JPEG with the given sampling of its first component (the
+// others 1x1). `space` JCS_YCbCr, JCS_GRAYSCALE or JCS_CMYK.
+std::vector<std::uint8_t> sampledJpeg(int width, int height, int h, int v, J_COLOR_SPACE space = JCS_YCbCr)
+{
+    jpeg_compress_struct cinfo{};
+    jpeg_error_mgr errors{};
+    cinfo.err = jpeg_std_error(&errors);
+    jpeg_create_compress(&cinfo);
+    unsigned char* mem = nullptr;
+    unsigned long size = 0;
+    jpeg_mem_dest(&cinfo, &mem, &size);
+    cinfo.image_width = static_cast<JDIMENSION>(width);
+    cinfo.image_height = static_cast<JDIMENSION>(height);
+    cinfo.input_components = space == JCS_YCbCr ? 3 : space == JCS_CMYK ? 4 : 1;
+    cinfo.in_color_space = space;
+    jpeg_set_defaults(&cinfo);
+    jpeg_set_quality(&cinfo, 95, TRUE);
+    cinfo.comp_info[0].h_samp_factor = h;
+    cinfo.comp_info[0].v_samp_factor = v;
+    jpeg_start_compress(&cinfo, TRUE);
+    std::vector<JSAMPLE> line;
+    for (int x = 0; x < width; ++x)
+    {
+        for (int c = 0; c < cinfo.input_components; ++c)
+        {
+            int const bar = x * 4 / width;
+            line.push_back(static_cast<JSAMPLE>(c == 0 ? 50 + 40 * bar : c == 1 ? 80 + 20 * bar : 170 - 20 * bar));
+        }
+    }
+    JSAMPROW row = line.data();
+    while (cinfo.next_scanline < cinfo.image_height)
+    {
+        jpeg_write_scanlines(&cinfo, &row, 1);
+    }
+    jpeg_finish_compress(&cinfo);
+    jpeg_destroy_compress(&cinfo);
+    std::vector<std::uint8_t> out(mem, mem + size);
+    std::free(mem);
+    return out;
+}
+} // namespace
+
+TEST_CASE("a JPEG of any chroma format and size decodes to the right picture or is refused")
+{
+    for (auto const& [width, height] : {std::pair{192, 108}, std::pair{200, 100}, std::pair{202, 101}, std::pair{193, 107}, std::pair{1920, 1080}})
+    {
+        // 4:4:4, 4:2:2, 4:2:0, 4:4:0, 4:1:1
+        for (auto const& [h, v] : {std::pair{1, 1}, std::pair{2, 1}, std::pair{2, 2}, std::pair{1, 2}, std::pair{4, 1}})
+        {
+            CAPTURE(width);
+            CAPTURE(height);
+            CAPTURE(h);
+            CAPTURE(v);
+            auto const jpeg = sampledJpeg(width, height, h, v);
+            Frame10 frame;
+            REQUIRE(decodeJpeg422(jpeg.data(), jpeg.size(), frame));
+            CHECK(frame.width == width / 2 * 2);
+            CHECK(frame.height == height);
+            // The middle of each bar, in the first, a middle and the last line.
+            for (int bar = 0; bar < 4; ++bar)
+            {
+                for (int y : {0, height / 2, height - 1})
+                {
+                    int const x = (2 * bar + 1) * frame.width / 8;
+                    auto const chroma = static_cast<std::size_t>(y * (frame.width / 2) + x / 2);
+                    CHECK(std::abs(frame.y[static_cast<std::size_t>(y * frame.width + x)] - 4 * (50 + 40 * bar)) <= 12);
+                    CHECK(std::abs(frame.cb[chroma] - 4 * (80 + 20 * bar)) <= 12);
+                    CHECK(std::abs(frame.cr[chroma] - 4 * (170 - 20 * bar)) <= 12);
+                }
+            }
+            std::vector<std::uint8_t> v210(v210Size(width, height));
+            if (width % 2 == 0) // the house width
+            {
+                CHECK(decodeJpegToV210(jpeg.data(), jpeg.size(), width, height, 0, v210.data()) == (h == 2 && v == 1));
+            }
+        }
+    }
+    for (auto const space : {JCS_GRAYSCALE, JCS_CMYK})
+    {
+        auto const jpeg = sampledJpeg(192, 108, 1, 1, space);
+        Frame10 frame;
+        CHECK_FALSE(decodeJpeg422(jpeg.data(), jpeg.size(), frame));
+        std::vector<std::uint8_t> v210(v210Size(192, 108));
+        CHECK_FALSE(decodeJpegToV210(jpeg.data(), jpeg.size(), 192, 108, 0, v210.data()));
+    }
 }
 
 TEST_CASE("a damaged JPEG fails the decoders instead of ending the process")
