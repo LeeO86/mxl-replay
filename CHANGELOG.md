@@ -1,42 +1,45 @@
 # Changelog
 Versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## 1.10.0 (2026-12-28)
 
-Contract for MXL media functions: readiness, NMOS, metrics, state files. `docs/contract-conformance.md` lists every requirement.
+This version refuses camera flows in the wrong format, finds sources that moved, silences channels without a camera, and keeps the replay ready when the NMOS registry is lost.
 
-- **`/readyz` stays 200 when the registry is lost** after the node was registered once since the start. The body then says `"nmos_registered":false` and the new metric `mxl_replay_nmos_registered` is 0. Before, a registry restart took the replay's web UI and API away on Kubernetes while it recorded and played. The registry is asked in the background, no longer inside the request, where a dead registry held the web server up to 0.5 s for each call.
+### Changes to know before the update
+
+- **`/readyz` stays 200 when the registry is lost** after the node was registered once since the start. To see a lost registry, use the new metric `mxl_replay_nmos_registered` (0) or `"nmos_registered":false` in the body. Before, a registry restart took the web UI and API away on Kubernetes.
 - `/readyz` is 503 with `no_output_flows` while a channel's output flows are not open. Before it said ready.
-- **An IS-05 PATCH on a sender without `master_enable` switched it off on `/active`**, because `/staged` said `false` from the start. `/staged` now says what `/active` says, and the senders are active on IS-04 too.
-- After a restart a restored connection was missing in the receiver's IS-04 `subscription` and on `/staged`. Both now say it.
-- **SIGTERM while the buffer is indexed ends the process at once** (exit 143). In a container it was ignored until the index was done, so Kubernetes waited for its grace period.
-- **A taken `NMOS_PORT` ends the process with exit 75.** Before, the replay started without its NMOS API and said ready, while the other process answered on that port.
-- `/metrics` has a `# TYPE` line for every name, and counters above one million are no longer rounded.
-- New metrics: `mxl_replay_info{version,mxl_revision,backend}`, `mxl_replay_timing_trusted` (also in `/readyz`; 0 and `timing_untrusted` in the log when the host's TAI offset is not 37 s), `mxl_replay_record_invalid_total{camera}` and `mxl_replay_record_audio_missing_total{camera}`.
-- An audio flow that is not 48 kHz is logged once and checked once a second. Before, it was opened and logged for every video frame, 50 lines a second.
-- `routes.json` is synced and replaces the old file only when it is complete. On a full volume the old file stays and `state_write_failed` is logged. It is no longer written while the playout waits. A clip, playlist or setting that could not be stored in the catalog is logged as `catalog_write_failed`; before, nothing said so.
-- A widget says "Live updates lost" while its connection is lost.
-- With `MXL_CLEANUP_ON_EXIT` a directory that holds other domains (an MXL root) is never removed, whatever its id.
-- **A stopping replay removed the output domain of its replacement**, when both ran for a moment with the same settings and `MXL_CLEANUP_ON_EXIT=true`. The domain now stays while another process writes a flow in it (`domain_cleanup_skipped`).
-- Flow files that another tool copied (nobody writes them) are opened again every 2 s. Before, the camera opened them about 180 times a second. A new file is taken at once. New metric `mxl_replay_input_flow_opens_total{camera,kind}`.
-- The audio writers tell MXL their real commit size.
-- `/widgets` answers other methods than GET with 405 and `Allow: GET` (was 404).
-- A version tag now creates the GitHub release with the notes, the image digest and the deploy files. The manifest must name the image of the tag.
-- New `tests/integration/nmos_state.py` (CI).
-
-## [Unreleased]
-
-- A camera flow whose frame rate or raster is not the house's is now refused in a progressive house too, as in an interlaced one since 1.8.0: route state `unsupported`, `mxl_video_unsupported` in the log, `mxl_replay_record_unsupported_total{reason="rate"}` or `"raster"`. Before, another rate recorded nothing and the camera only said `waiting`, a smaller raster said `running` and recorded nothing, and a larger raster was recorded as a wrong picture. The camera records again when the flow comes back in the right format.
+- **A camera flow whose frame rate or raster is not the house's is now refused in a progressive house too**, as in an interlaced one since 1.8.0: route state `unsupported`, `mxl_video_unsupported` in the log, and `mxl_replay_record_unsupported_total{reason="rate"}` or `"raster"`. Before, it recorded nothing without a reason, or a wrong picture. The camera records again when the flow comes back in the right format. This also applies to a single flow above the house rate, which was never recorded; phased high frame rate is unchanged.
 - The video receivers' NMOS caps always carry the house's `grain_rate`, `frame_width` and `frame_height`, so a controller sees what fits.
-- Fix: with a 1280×720 house the recorded and the played picture were skewed. A v210 line in an MXL grain is padded to 128 bytes (3456 bytes at 1280 pixels); the replay used 3424. 1920 and 3840 pixels are not affected.
-- Fix: with two domain directories of the same id (a mirror and its origin) the replay took the first one, also when the flow was only in the second. It now takes the one with the flow, the origin when both have it. When a flow delivers nothing for 1 s, the replay looks once a second for another domain with the same id where the flow is alive (newest grain or sample under 500 ms old) and moves there (log `input_flow_moved`). So it also finds a source that moved and left its old files behind.
-- Fix: a live channel whose camera records nothing (writer stopped, link down, receiver off) repeated the sound of the last frame for ever, a loud buzz. It is now silent until the camera records again; the last picture stays. The same goes for a play position in a gap of the recording.
-- Fix: an uploaded JPEG with another chroma format could end the process. Every colour JPEG (4:4:4, 4:2:2, 4:2:0, 4:4:0, 4:1:1, any size) is now stored with the right colours; a grey or CMYK one answers 400.
-- Fix: the next upload could answer 409 although the last one had its answer. The upload slot is now free before the answer is sent.
-- A configuration import checks the ids of clips and playlists (letters, digits, `-` and `_`) and answers 400 for others.
-- The unit tests of the pictures decoded ahead wait for the worker instead of a fixed time; they failed on a busy machine.
-- Documentation: a single flow above the house rate (native high frame rate) was never recorded from MXL; it is refused as `rate`. Phased high frame rate is unchanged.
-- New test `tests/integration/inputs.py` (CI): a camera's flow is paused, removed, replaced and moved in 16 ways, with the sound of each writer checked and silence while the source is away, flows of another format are refused, 720p, and 1080i25 with record, pause, jog, 100 %, 50 % and −50 % speed.
+- **A live channel whose camera records nothing is now silent**, also at a play position in a gap of the recording. Before, the sound of the last frame was repeated as a loud buzz. The last picture stays.
+- **A taken `NMOS_PORT` ends the process with exit 75.** Before, the replay started without its NMOS API and said ready.
+- A configuration import accepts only letters, digits, `-` and `_` in the ids of clips and playlists and answers 400 for others.
+- `/widgets` answers other methods than GET with 405 and `Allow: GET` (was 404).
+
+### Fixes
+
+- **With a 1280×720 house the recorded and the played picture were skewed.** 1920 and 3840 pixels are not affected.
+- **The replay finds a source that moved.** With two domain directories of the same id (a mirror and its origin) it takes the one with the flow, the origin when both have it. When a flow delivers nothing for 1 s, it looks once a second for another domain with the same id where the flow is alive, and moves there (log `input_flow_moved`).
+- **An IS-05 PATCH on a sender without `master_enable` switched it off on `/active`.** `/staged` now says what `/active` says, and the senders are active on IS-04 too.
+- After a restart a restored connection is shown in the receiver's IS-04 `subscription` and on `/staged`.
+- **A stopping replay no longer removes the output domain of its replacement** when both run for a moment with the same settings and `MXL_CLEANUP_ON_EXIT=true`. The domain stays while another process writes a flow in it (`domain_cleanup_skipped`). A directory that holds other domains is never removed.
+- **SIGTERM while the buffer is indexed ends the process at once** (exit 143). In a container it was ignored until the index was done.
+- Every colour JPEG (4:4:4, 4:2:2, 4:2:0, 4:4:0, 4:1:1, any size) can be uploaded and is stored with the right colours; a grey or CMYK one is refused with 400.
+- The next upload no longer gets 409 right after the last one had its answer.
+- A full volume no longer damages `routes.json`: the old file stays and `state_write_failed` is logged. A clip, playlist or setting that could not be stored in the catalog is logged as `catalog_write_failed`.
+- Flow files that another tool copied are opened again every 2 s, not about 180 times a second. A new file is taken at once.
+- An audio flow that is not 48 kHz is logged once and checked once a second, not for every video frame.
+- A registry that does not answer no longer holds up the web server when `/readyz` is asked.
+- `/metrics` has a `# TYPE` line for every name, and counters above one million are no longer rounded.
+- A widget says "Live updates lost" while its connection is lost.
+- The audio writers tell MXL their real commit size.
+
+### New
+
+- Metrics `mxl_replay_nmos_registered`, `mxl_replay_info{version,mxl_revision,backend}`, `mxl_replay_timing_trusted` (also in `/readyz`; 0 and `timing_untrusted` in the log when the host's TAI offset is not 37 s), `mxl_replay_record_invalid_total{camera}`, `mxl_replay_record_audio_missing_total{camera}` and `mxl_replay_input_flow_opens_total{camera,kind}`.
+- A version tag creates the GitHub release with the notes, the image digest and the deploy files. The manifest must name the image of the tag.
+- `docs/contract-conformance.md` lists the state against the contract for MXL media functions.
+- Tests `inputs.py` and `nmos_state.py` in `tests/integration/` (CI). The unit tests of the pictures decoded ahead no longer fail on a busy machine.
 
 ## 1.9.1 (2026-12-01)
 
