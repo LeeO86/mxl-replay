@@ -2,7 +2,7 @@
 
 How mxl-replay meets the contract for MXL media functions. Status: met, gap, or not applicable. "Tested with the image" and "by hand" mean: not in CI. A SHOULD that is not met is a gap too, or is named in the text.
 
-132 met, 23 gaps, 34 not applicable.
+134 met, 21 gaps, 34 not applicable.
 
 | Id | Status | Evidence |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ How mxl-replay meets the contract for MXL media functions. Status: met, gap, or 
 | CFG-3 | met | The same test. |
 | CFG-4 | met | Exit 78 with the name of the setting. Tested with the image (`REPLAY_FORMAT`, `NMOS_HOST_ADDRESS`, `WEB_PORT`, `WIDGET_FRAME_ANCESTORS`). |
 | CFG-5 | met | README "Configuration" (name, default, meaning). All need a restart except what README "Operation" says can be changed in the UI. |
-| CFG-6 | gap | `MXL_HISTORY_DURATION_NS` is not read, only the older name `MXL_HISTORY_DURATION`. `STATE_DIR` is for new functions; here it is `REPLAY_STATE_DIR`. |
+| CFG-6 | met | `MXL_HISTORY_DURATION_NS` and `STATE_DIR` are read as second names of `MXL_HISTORY_DURATION` and `REPLAY_STATE_DIR` (`tests/unit/test_config_file.cpp`). |
 | CFG-7 | met | There are no secrets; the export says `"secrets":false`. |
 | CFG-8 | met | Nothing is fetched at start; no proxy setting is used. |
 | CFG-9 | met | `tests/unit/test_config_file.cpp` "the state file keeps only the UI's keys: platform keys leave it, env wins". |
@@ -31,7 +31,7 @@ How mxl-replay meets the contract for MXL media functions. Status: met, gap, or 
 | MXL-10 | met | README "What an instance writes and needs". |
 | MXL-11 | met | One commit per frame, the hint is the same number (960 at 50p; 1601 at 29.97, where commits are 1601 and 1602). `src/mxl/io.cpp`. |
 | MXL-12 | met | `tests/integration/inputs.py`: the source is stopped, removed, replaced or moved in 19 ways; new picture and new sound within 3 s. A live channel keeps the last picture while the camera is away (silent); the status and `recording_stopped` say that nothing is recorded. Copied flow files that nobody writes are opened again every 2 s. |
-| MXL-13 | met | `record_dropped_total`, `record_invalid_total`, `record_audio_missing_total` per camera. |
+| MXL-13 | met | `record_dropped_total`, `record_invalid_total`, `record_audio_missing_total` per camera, `input_missing_samples_total` per input. |
 | MXL-14 | gap | SHOULD: the readers wait for each grain, there is no setting for a read delay. `REPLAY_LIVE_DELAY_FRAMES` delays the live output. |
 | MXL-15 | met | Commit in `docker/Dockerfile` and `.github/workflows/ci.yaml`. |
 | MXL-16 | not applicable | A rule for the whole installation; the commit is in the label `io.dmf.mxl.revision` and in `mxl_replay_info`. |
@@ -51,7 +51,7 @@ How mxl-replay meets the contract for MXL media functions. Status: met, gap, or 
 | NMOS-7 | met | On node and device, `tests/integration/nmos_state.py`. |
 | NMOS-8 | met | `<channel>:Video`, `Audio`, `Data`, `<camera>:Video Phase k` (specification §9). |
 | NMOS-9 | met | README "What an instance writes and needs". |
-| NMOS-10 | gap | SHOULD: labels come from `CAM<n>_LABEL` and `CH<n>_LABEL`; the same label given twice is not refused, and the group hint is then the same too. |
+| NMOS-10 | gap | SHOULD: labels come from `CAM<n>_LABEL` and `CH<n>_LABEL`; the same label given twice is not refused, only logged (`same_label`) and shown in the UI, and the group hint is then the same too. |
 | NMOS-11 | gap | A label changed by a config import reaches NMOS at the next start only. |
 | NMOS-12 | met | `REPLAY_INPUTS`, `REPLAY_CHANNELS`, `REPLAY_FORMAT`. |
 | NMOS-13 | met | README "Configuration". |
@@ -63,11 +63,11 @@ How mxl-replay meets the contract for MXL media functions. Status: met, gap, or 
 | NMOS-19 | met | `tests/integration/nmos_state.py`. The format only changes with a restart. |
 | NMOS-20 | met | `tests/integration/nmos_state.py`, `tests/integration/inputs.py`. |
 | NMOS-21 | met | `tests/integration/inputs.py` "off_on": the recording stops, and starts again with the same parameters. |
-| NMOS-22 | met | `tests/integration/nmos_state.py`. The exception is NMOS-26. |
+| NMOS-22 | met | `tests/integration/nmos_state.py`, `tests/integration/sender_enable.py`. |
 | NMOS-23 | met | State `waiting`, then `running` when the flow appears (`tests/integration/inputs.py`). |
 | NMOS-24 | met | `routes.json`; `tests/integration/nmos_state.py`. |
 | NMOS-25 | met | It only reads the Query API. |
-| NMOS-26 | gap | A sender accepts `master_enable: false` and shows it on `/active`, but the channel goes on writing. |
+| NMOS-26 | met | `tests/integration/sender_enable.py`: the flow is no longer written and goes from the disk, `true` writes it again within 1 s; also after a restart and with readers attached. |
 | NMOS-27 | gap | SHOULD: the Connection API starts after the buffer is indexed. |
 | NET-1 | met | README "Configuration", also the MediaMTX and TSL ports; the NMOS WebSocket port is `NMOS_PORT` + 1. |
 | NET-2 | met | Two instances with different ports in one network namespace, tested with the image. |
@@ -77,7 +77,7 @@ How mxl-replay meets the contract for MXL media functions. Status: met, gap, or 
 | NET-6 | met | The built-in MediaMTX takes RTSP on 127.0.0.1 only (`tests/unit/test_preview.cpp`). |
 | NET-7 | gap | In WebRTC mode without `PREVIEW_WHEP_URL` / `PREVIEW_HLS_URL` the page uses the plain HTTP ports of the built-in MediaMTX. SHOULD: the UI uses absolute paths and does not work under a sub-path. |
 | NET-8 | gap | SHOULD: an upload is one request. |
-| HLT-1 | met | `tests/unit/test_replay.cpp` "engine answers livez while the buffer is indexed". |
+| HLT-1 | met | `tests/unit/test_replay.cpp` "engine answers livez while the buffer is indexed" and "livez: a media thread that makes no pass for 10 s". |
 | HLT-2 | met | `tests/integration/nmos_state.py`, `tests/unit/test_replay.cpp` "readyz waits for the first registration, a registry lost later keeps it". "Registered" means that the Query API has listed the node; after an unclean end this can still be the old record. |
 | HLT-3 | met | Inputs are not part of it. |
 | HLT-4 | gap | Web port: under 100 ms with stalled clients (`tests/integration/slow_client.sh`). The NMOS port (nmos-cpp) has no limit on idle connections and shares the file handles of the process. Not measured under full GPU load. |
@@ -178,9 +178,9 @@ How mxl-replay meets the contract for MXL media functions. Status: met, gap, or 
 | REL-1 | met | A version that already has a tag in the registry is refused (`.github/workflows/container.yaml`). |
 | REL-2 | met | `CHANGELOG.md`. |
 | REL-3 | met | `.github/workflows/container.yaml`, `docker/Dockerfile`. |
-| REL-4 | met | Built by CI from the tag; the integration tests run on every pull request and on `main`. |
+| REL-4 | met | A tag builds the image only after all unit and integration tests passed on its commit (`.github/workflows/container.yaml`; the workflow itself was not run with a tag yet). |
 | REL-5 | met | `tests/integration/replay.sh`, `tests/integration/nmos_state.py`. |
-| REL-6 | met | README, `CHANGELOG.md`, licences, `deploy/`. |
+| REL-6 | met | README, `CHANGELOG.md`, licences (`THIRD_PARTY_LICENSES.md`, texts in the image), `deploy/`. |
 | REL-7 | met | Examples use documentation addresses. The history of the repository is not rewritten. |
 | REL-8 | gap | The release has tag, image digest and notes. Commit, MXL commit, rollback and hardware tests are not listed for every release. |
 | REL-9 | met | In `CHANGELOG.md`. |
