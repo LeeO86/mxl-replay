@@ -2139,6 +2139,21 @@ TEST_CASE("livez: a media thread that makes no pass for 10 s, not one that has n
     CHECK(watch.stalled(start + std::chrono::seconds(11)) == "playout 1");
     watch.beat("playout 1", start + std::chrono::seconds(12));
     CHECK(watch.stalled(start + std::chrono::seconds(12)).empty());
+    // Waiting for the recording storage is not standing still, and it does not count afterwards.
+    std::thread reader([&] {
+        watch.beat("camera 2", start);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        {
+            StorageWait const waiting;
+            {
+                StorageWait const inner;
+            }
+            CHECK(watch.stalled(start + std::chrono::seconds(11)) == "");
+        }
+        CHECK(watch.stalled(start + std::chrono::seconds(10) + std::chrono::microseconds(500)).empty());
+        CHECK(watch.stalled(start + std::chrono::seconds(30)) == "camera 1");
+    });
+    reader.join();
     watch.stop();
     CHECK(watch.stalled(start + std::chrono::hours(1)).empty());
 
@@ -2156,6 +2171,39 @@ TEST_CASE("livez: a media thread that makes no pass for 10 s, not one that has n
     auto const answer = handleApi(engine, request, "");
     CHECK(answer.status == 503);
     CHECK(answer.body.find("\"playout 1\"") != std::string::npos);
+}
+
+TEST_CASE("a sender switch that cannot be saved is saved later")
+{
+    auto const dir = freshDir("mxl-replay-senders-later");
+    std::map<std::string, std::string> const env{{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"},
+        {"REPLAY_BUFFER_HOURS", "0.01"}, {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
+        {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"NMOS_HOST_ADDRESS", "192.0.2.10"}};
+    {
+        Engine engine(loadConfig(env, {}).config);
+        std::filesystem::create_directories(dir / "state" / "senders.json.tmp"); // in the way of every write
+        engine.setSender(1, SenderKind::Video, false, "192.0.2.20");
+        CHECK_FALSE(engine.senderEnabled(1, SenderKind::Video));
+        CHECK(engine.statusJson().find("\"senders_saved\":false") != std::string::npos);
+        engine.saveSenders();
+        CHECK_FALSE(engine.sendersSaved());
+        std::filesystem::remove(dir / "state" / "senders.json.tmp");
+        engine.saveSenders();
+        CHECK(engine.statusJson().find("\"senders_saved\":true") != std::string::npos);
+    }
+    CHECK_FALSE(Engine(loadConfig(env, {}).config).senderEnabled(1, SenderKind::Video));
+}
+
+TEST_CASE("domain and flow ids are compared as UUIDs, not as text")
+{
+    auto const dir = freshDir("mxl-replay-ids");
+    std::string const id = "aabbccdd-0000-4000-8000-0000000000ff";
+    std::string const flow = "aabbccdd-0000-4000-8000-0000000000aa";
+    std::filesystem::create_directories(dir / "cam" / (flow + ".mxl-flow"));
+    std::ofstream(dir / "cam" / "domain_def.json") << R"({"id":"AABBCCDD-0000-4000-8000-0000000000FF"})";
+    CHECK(resolveDomain(dir.string(), id, flow).has_value());
+    CHECK(ensureOutputDomain((dir / "cam").string(), id, 200000000).status == DomainStatus::Ready);
+    CHECK(plainUuid("no uuid") == "no uuid");
 }
 
 TEST_CASE("a sender that is switched off stays off after a restart, without NMOS every sender is on")
