@@ -92,6 +92,16 @@ public:
     void openBuffer();
     [[nodiscard]] bool bufferReady() const { return bufferReady_; }
 
+    // What /readyz and the metrics say (SPECIFICATION.md §8.1): written by the start, the MXL bridge and the NMOS node.
+    struct Health
+    {
+        std::atomic<bool> outputFlows{false};       // every channel's flows are open
+        std::atomic<bool> nmosRegistered{false};    // the registry has the node now
+        std::atomic<bool> nmosWasRegistered{false}; // it had the node once since the start
+        std::atomic<bool> timingTrusted{true};      // the kernel's TAI offset is right
+    };
+    [[nodiscard]] Health& health() { return health_; }
+
     [[nodiscard]] Config const& config() const { return config_; }
     [[nodiscard]] Metrics& metrics() { return metrics_; }
     [[nodiscard]] NmosIds const& ids() const { return ids_; }
@@ -443,7 +453,7 @@ private:
     // Whether the mosaic is drawn for the house grain at `taiNs`.
     [[nodiscard]] bool mosaicDue(std::uint64_t taiNs) const;
     void loadRoutes();
-    void saveRoutes() const;
+    [[nodiscard]] std::string routesJson() const;
     // Writes settings_ to the state directory's config.json (lock held). False with `error` when it cannot.
     bool saveSettings(std::string& error) const;
     [[nodiscard]] std::string routesPath() const;
@@ -473,8 +483,12 @@ private:
     mutable std::mutex previewMutex_;
     mutable std::map<std::string, Preview> previews_;
     std::atomic<bool> bufferReady_{false};
+    Health health_;
     std::vector<ChannelRuntime> channels_;
     std::map<std::string, Route> routes_;
+    // Held over a change of the routes and its file, so the files are written in order. The file is
+    // written without mutex_: playout takes that one for every grain.
+    std::mutex routesFileMutex_;
     bool gpu_ = false;
     double storageBps_ = 0;
     // Bytes the recorder wrote, and the write rate made from them by updateMetrics.

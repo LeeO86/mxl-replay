@@ -53,17 +53,17 @@ spec:
             - name: NMOS_LABEL
               value: MXL Replay
             - name: NMOS_TAGS
-              value: '{"urn:x-srf:production":["example"],"urn:x-srf:function":["replay"]}'
+              value: '{"urn:x-example:production":["example"],"urn:x-example:function":["replay"]}'
             - name: NMOS_HOST_ADDRESS
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
             - name: NMOS_REGISTRY_ADDRESS
-              value: 10.0.0.10
+              value: 192.0.2.10
             - name: NMOS_REGISTRY_PORT
               value: "3210"
             - name: NMOS_QUERY_ADDRESS
-              value: 10.0.0.10
+              value: 192.0.2.10
             - name: NMOS_QUERY_PORT
               value: "3211"
             - name: NMOS_DNS_SD

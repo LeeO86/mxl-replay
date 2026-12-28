@@ -714,15 +714,19 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
     if (path == "/readyz")
     {
         auto const& cfg = engine.config();
-        if (cfg.nmosEnable && !cfg.nmosRegistryAddress.empty())
+        auto const& health = engine.health();
+        // Registered once since the start is enough: a registry that is lost later must not take the UI
+        // away while the replay records and plays. `nmos_registered` (and the metric) shows it.
+        bool const useRegistry = cfg.nmosEnable && !cfg.nmosRegistryAddress.empty();
+        char const* status = !health.outputFlows                             ? "no_output_flows"
+                             : useRegistry && !health.nmosWasRegistered ? "registering"
+                                                                             : "ready";
+        std::string body = std::string("{\"status\":\"") + status + "\",\"timing_trusted\":" + (health.timingTrusted ? "true" : "false");
+        if (useRegistry)
         {
-            auto const query = "/x-nmos/query/v1.3/nodes/" + engine.ids().node;
-            if (httpGetStatus(cfg.nmosQueryAddress, cfg.nmosQueryPort, query, 500) != 200)
-            {
-                return json(503, "{\"status\":\"registering\"}");
-            }
+            body += std::string(",\"nmos_registered\":") + (health.nmosRegistered ? "true" : "false");
         }
-        return json(200, "{\"status\":\"ready\"}");
+        return json(std::string_view(status) == "ready" ? 200 : 503, body + "}");
     }
     if (path == "/statusz" || path == "/api/v1/status")
     {
@@ -768,6 +772,12 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
             response.headers.emplace_back("Access-Control-Allow-Origin", origin->second);
         }
         response.headers.emplace_back("Vary", "Origin");
+        return response;
+    }
+    if (path == "/widgets")
+    {
+        auto response = error(405, "only GET");
+        response.headers.emplace_back("Allow", "GET");
         return response;
     }
     if (path.rfind("/widget/", 0) == 0 && method == "GET")

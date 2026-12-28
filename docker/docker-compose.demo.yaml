@@ -22,7 +22,7 @@ services:
       MXL_CLEANUP_ON_EXIT: "true"
       NMOS_REGISTRY_ADDRESS: ${NMOS_REGISTRY_ADDRESS:-127.0.0.1}
       NMOS_DNS_SD: "false"
-      NMOS_HOST_ADDRESS: ${NMOS_HOST_ADDRESS:-10.0.0.20}
+      NMOS_HOST_ADDRESS: ${NMOS_HOST_ADDRESS:-192.0.2.20}
       NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
     volumes:
       - /Volumes/mxl:/Volumes/mxl

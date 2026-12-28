@@ -9,6 +9,9 @@ namespace replay
 std::uint64_t timestampToIndex(std::int64_t rateNumerator, std::int64_t rateDenominator, std::uint64_t timestampNs);
 std::uint64_t indexToTimestamp(std::int64_t rateNumerator, std::int64_t rateDenominator, std::uint64_t index);
 std::uint64_t taiNowNs();
+// CLOCK_TAI minus CLOCK_REALTIME in whole seconds, and what it has to be since 2017.
+int taiOffsetSeconds();
+inline constexpr int kTaiUtcOffsetS = 37;
 bool parseRateToken(std::string const& text, int& numerator, int& denominator);
 std::string formatTimecode(std::uint64_t timestampNs, int numerator, int denominator, bool dropFrame = false);
 

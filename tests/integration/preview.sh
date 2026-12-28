@@ -196,10 +196,10 @@ start_shared() {
   SHARED_PID=$!
 }
 start_shared
-start_replay shared REPLAY_PREVIEW_MODE=webrtc PREVIEW_PUBLISH_URL="rtsp://127.0.0.1:${SHARED_RTSP_PORT}" PREVIEW_PATH_PREFIX=test-all/rp1
+start_replay shared REPLAY_PREVIEW_MODE=webrtc PREVIEW_PUBLISH_URL="rtsp://127.0.0.1:${SHARED_RTSP_PORT}" PREVIEW_PATH_PREFIX=example/replay-1
 wait_state publishing 30
-wait_describe "$SHARED_RTSP_PORT" test-all/rp1/mosaic 10
-[[ "$(statusz "(p['publish'], 'mediamtx' in p, p['publish_url'], p['path'])")" == "('shared', False, 'rtsp://127.0.0.1:${SHARED_RTSP_PORT}', 'test-all/rp1/mosaic')" ]] || {
+wait_describe "$SHARED_RTSP_PORT" example/replay-1/mosaic 10
+[[ "$(statusz "(p['publish'], 'mediamtx' in p, p['publish_url'], p['path'])")" == "('shared', False, 'rtsp://127.0.0.1:${SHARED_RTSP_PORT}', 'example/replay-1/mosaic')" ]] || {
   echo "shared: statusz $(statusz p)" >&2
   exit 1
 }
@@ -210,7 +210,7 @@ SHARED_PID=""
 wait_state error 15
 start_shared
 wait_state publishing 30
-wait_describe "$SHARED_RTSP_PORT" test-all/rp1/mosaic 10
+wait_describe "$SHARED_RTSP_PORT" example/replay-1/mosaic 10
 stop_replay
 echo "shared mode: ok"
 echo "preview integration ok"

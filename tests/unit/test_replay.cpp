@@ -24,8 +24,10 @@
 #include "util/uuid.hpp"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <sqlite3.h>
 #include <netinet/in.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -808,6 +810,9 @@ TEST_CASE("engine answers livez while the buffer is indexed and removes unused c
     engine.openBuffer();
     CHECK(engine.bufferReady());
     request.path = "/readyz";
+    CHECK(handleApi(engine, request, "").status == 503);
+    CHECK(handleApi(engine, request, "").body.find("no_output_flows") != std::string::npos);
+    engine.health().outputFlows = true;
     CHECK(handleApi(engine, request, "").status == 200);
     request.path = "/metrics";
     CHECK(handleApi(engine, request, "").body.find("mxl_replay_storage_write_failed_total{camera=\"1\"} 0") != std::string::npos);
@@ -1094,6 +1099,61 @@ TEST_CASE("clip ids continue after a restart")
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("readyz waits for the first registration, a registry lost later keeps it")
+{
+    auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-readyz";
+    std::filesystem::remove_all(dir);
+    auto const loaded = loadConfig(
+        {{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
+            {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()}, {"REPLAY_STORAGE_MIN_MBPS", "0"},
+            {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}, {"NMOS_REGISTRY_ADDRESS", "127.0.0.1"}},
+        {});
+    Engine engine(loaded.config, loaded.flat);
+    engine.openBuffer();
+    HttpRequest request;
+    request.method = "GET";
+    request.path = "/readyz";
+    engine.health().outputFlows = true;
+    CHECK(handleApi(engine, request, "").status == 503);
+    CHECK(handleApi(engine, request, "").body.find("registering") != std::string::npos);
+    engine.health().nmosRegistered = true;
+    engine.health().nmosWasRegistered = true;
+    CHECK(handleApi(engine, request, "").status == 200);
+    CHECK(handleApi(engine, request, "").body.find("\"nmos_registered\":true") != std::string::npos);
+    engine.health().nmosRegistered = false;
+    CHECK(handleApi(engine, request, "").status == 200);
+    CHECK(handleApi(engine, request, "").body.find("\"nmos_registered\":false") != std::string::npos);
+    request.path = "/metrics";
+    CHECK(handleApi(engine, request, "").body.find("mxl_replay_nmos_registered 0\n") != std::string::npos);
+    request.path = "/widgets";
+    request.method = "POST";
+    CHECK(handleApi(engine, request, "").status == 405);
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("metrics have one TYPE line per name and counters keep every digit")
+{
+    Metrics metrics;
+    metrics.set("frames_total", {{"channel", "1"}}, 12345678);
+    metrics.set("frames_total", {{"channel", "2"}}, 1);
+    metrics.set("frames_total_age", {}, 1.5); // sorts between the two names' series
+    metrics.observe("encode_seconds", {{"stage", "a"}}, 0.004);
+    metrics.observe("encode_seconds", {{"stage", "b"}}, 0.004);
+    auto const text = metrics.render();
+    auto const count = [&](std::string const& part) {
+        int n = 0;
+        for (auto at = text.find(part); at != std::string::npos; at = text.find(part, at + 1))
+        {
+            ++n;
+        }
+        return n;
+    };
+    CHECK(count("mxl_replay_frames_total{channel=\"1\"} 12345678\n") == 1);
+    CHECK(count("# TYPE mxl_replay_frames_total counter\n") == 1);
+    CHECK(count("# TYPE mxl_replay_frames_total_age gauge\n") == 1);
+    CHECK(count("# TYPE mxl_replay_encode_seconds histogram\n") == 1);
+}
+
 TEST_CASE("metrics render the replay prefix")
 {
     Metrics metrics;
@@ -1116,9 +1176,9 @@ TEST_CASE("last-frame age and write rate follow the recorder, and the rate drops
     engine.openBuffer();
     auto const value = [&](std::string const& series) {
         auto const text = engine.metrics().render();
-        auto const at = text.find("mxl_replay_" + series + " ");
+        auto const at = text.find("\nmxl_replay_" + series + " ");
         REQUIRE(at != std::string::npos);
-        return std::stod(text.substr(at + series.size() + 12));
+        return std::stod(text.substr(at + series.size() + 13));
     };
     auto const start = std::chrono::steady_clock::now();
     auto const now = taiNowNs();
@@ -1161,13 +1221,13 @@ TEST_CASE("platform settings keep aliases and reject bad values")
     env["NMOS_LABEL"] = "Sport Replay";
     env["NMOS_QUERY_ADDRESS"] = "10.0.0.5";
     env["NMOS_QUERY_PORT"] = "4008";
-    env["NMOS_TAGS"] = "{\"urn:x-srf:production\":[\"sport-sa\"],\"urn:x-srf:function\":[\"replay\"]}";
+    env["NMOS_TAGS"] = "{\"urn:x-example:production\":[\"example\"],\"urn:x-example:function\":[\"replay\"]}";
     auto const tagged = loadConfig(env, {});
     CHECK(nodeLabel(tagged.config) == "Sport Replay");
     CHECK(deviceLabel(tagged.config) == "Sport Replay");
     CHECK(tagged.config.nmosQueryAddress == "10.0.0.5");
     CHECK(tagged.config.nmosQueryPort == 4008);
-    CHECK(tagged.config.nmosTags.at("urn:x-srf:production").at(0) == "sport-sa");
+    CHECK(tagged.config.nmosTags.at("urn:x-example:production").at(0) == "example");
 
     std::map<std::string, std::string> alias{{"HOST_ID", "10.9.9.9"}};
     CHECK(loadConfig(alias, {}).config.nmosHostAddress == "10.9.9.9");
@@ -1242,6 +1302,18 @@ TEST_CASE("output domain is created once and only removed when the id matches")
     std::string error;
     CHECK_FALSE(removeOwnDomain(other.string(), "11111111-1111-1111-1111-111111111111", error));
     CHECK(std::filesystem::exists(other));
+    // A directory that holds other domains (an MXL root) stays, whatever its id.
+    ensureOutputDomain((dir / "camera").string(), "44444444-4444-4444-4444-444444444444", 1);
+    CHECK_FALSE(removeOwnDomain(dir.string(), "11111111-1111-1111-1111-111111111111", error));
+    CHECK(std::filesystem::exists(dir / "camera"));
+    std::filesystem::remove_all(dir / "camera");
+    // Another instance writes a flow there (MXL writers lock the data file).
+    std::filesystem::create_directories(dir / "a.mxl-flow");
+    int const writer = ::open((dir / "a.mxl-flow" / "data").c_str(), O_RDWR | O_CREAT, 0644);
+    REQUIRE(::flock(writer, LOCK_SH) == 0);
+    CHECK(removeOwnDomain(dir.string(), "11111111-1111-1111-1111-111111111111", error));
+    CHECK(std::filesystem::exists(dir / "a.mxl-flow" / "data"));
+    ::close(writer);
     CHECK(removeOwnDomain(dir.string(), "11111111-1111-1111-1111-111111111111", error));
     CHECK_FALSE(std::filesystem::exists(dir));
     std::filesystem::remove_all(root);

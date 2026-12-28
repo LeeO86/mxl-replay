@@ -5,7 +5,7 @@ Repository: `LeeO86/mxl-replay` (name can still change)
 License: **GPL-3.0-or-later** (this repo reuses the algorithm of Futatabi, part of Nageru, GPL-3.0-or-later)
 Aligns with: `LeeO86/mxl-decklink`, `LeeO86/mxl-st2110-gateway`, `LeeO86/mxl-fabrics-agent`,
 `LeeO86/mxl-multiviewer`, `LeeO86/mxl-webrtc-monitor`, `LeeO86/mxl-test-player`,
-`LeeO86/mxl-srt-gateway`, `LeeO86/mxl-color-corrector`, the (private) platform repository
+`LeeO86/mxl-srt-gateway`, `LeeO86/mxl-color-corrector`
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119.
 
@@ -119,7 +119,8 @@ of sequences beyond playlists, compressed outputs, HDR.
 - Two domain directories can have the same id (a mirror and its origin): the one that has the
   flow is read, the origin when both have it. While a flow delivers nothing for 1 s, another
   domain with that id is looked for once a second, and taken when the flow is alive there (its
-  newest grain or sample is under 500 ms old).
+  newest grain or sample is under 500 ms old). Files that MXL reports as invalid before anything
+  was read from them (copied by another tool) are opened again after 2 s, a new file at once.
 - A connected input that records nothing for `REPLAY_INPUT_STALL_S` (its writer
   stopped, the flow was removed, a fabrics mirror lost its link) logs
   `recording_stopped` once (camera, phase, reason). Recording resumes by itself when
@@ -543,8 +544,13 @@ WebRTC mode of §8.6 only the clip thumbnails, and `/api/v1/preview/map`); the
 status carries the timecodes the UI shows (§5.5), formatted by the server.
 `/livez`, `/readyz`, `/statusz`, `/metrics` on `WEB_PORT`. HTTP starts before the
 retained segments are indexed: `/livez` answers at once, while `/readyz` and the API stay
-503 until the index is built and, when a registry address is set, until the node is
-visible on the Query API.
+503 until the index is built. `/readyz` then says `no_output_flows` until every channel's
+flows are open and, when a registry address is set, `registering` until the Query API has
+listed the node once since the start. A registry that is lost later does not take readiness
+away: the body has `nmos_registered` (asked every 5 s, not in the request), as the metric
+`nmos_registered`. It never waits for camera inputs. The body also has `timing_trusted`:
+false (and `timing_untrusted` in the log) when the kernel's TAI offset is not 37 s; the
+start goes on.
 `GET /api/v1/config/export` and `POST /api/v1/config/import` exchange one JSON
 document. There are no secret settings.
 
@@ -572,7 +578,7 @@ document. There are no secret settings.
     one `MediaStream`, cropped to its tile in every browser: a box with the tile's aspect
     ratio and `overflow: hidden`, the video in it scaled and moved by a CSS transform
     (CSS `object-view-box` crops only in Chrome and Edge).
-- **Preview contract** (platform §11.5 / D-185, as mxl-webrtc-monitor 1.3.0):
+- **Preview contract** (as mxl-webrtc-monitor 1.3.0):
   - `PREVIEW_PUBLISH_URL` (`rtsp://` or `rtsps://` base, no path or credentials): set,
     the mosaic is published there (RTSP over TCP) and no MediaMTX is started; empty, the
     image's MediaMTX runs as a supervised child (restarted 1 s after it exits, doubling to
@@ -712,13 +718,17 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
 | `CH<n>_PLAY_ON_TALLY` | true |
 | `CH<n>_IDLE_PLAYLIST` | empty (none; §7) |
 
-Metrics (prefix `mxl_replay_`): per camera `record_fps`, `record_dropped_total`
+Metrics (prefix `mxl_replay_`): `info{version,mxl_revision,backend}`, `timing_trusted`, `nmos_registered`
+(with a registry); per camera `record_fps`, `record_dropped_total`
 (grains the source wrote that were not recorded; grains it never wrote, before it
 started or while it stopped, do not count),
 `storage_write_failed_total` (frames lost to a full disk or an I/O error), `storage_write_failing`
 (1 while they are lost; `write_error` per camera in the status),
 `phase_missing_total`, `record_unsupported_total{camera,reason}` (a routed flow that
-cannot be recorded, once per flow: `interlaced`, 1.7.1; `interlaced_bff`, `interlaced_rate`, `rate`, `raster`, 1.8.0), `buffer_seconds`, `jpeg_encode_seconds`,
+cannot be recorded, once per flow: `interlaced`, 1.7.1; `interlaced_bff`, `interlaced_rate`, `rate`, `raster`, 1.8.0),
+`record_invalid_total` (grains that are invalid or were never completed: not recorded),
+`record_audio_missing_total` (frames stored without audio although an audio flow is connected),
+`input_flow_opens_total{camera,kind}` (how often a flow was opened), `buffer_seconds`, `jpeg_encode_seconds`,
 `record_last_frame_age_seconds` (since the newest recorded frame, counted from the
 process start at most; also `last_frame_age_s` per camera in the status); per channel
 `channel_state`, `speed`, `motion_mode` (info), `late_grains_total`,
@@ -746,7 +756,7 @@ Deployment:
   `ofa` module if the Vulkan path needs it — verify and record).
 - Compose demo: registry, two mxl-test-player outputs as "cameras" (motion and
   field-order patterns), the replay, mxl-webrtc-monitor on the channel outputs; and a
-  Kubernetes Deployment that `mxl-poc-platform` can vendor.
+  Kubernetes Deployment that an installation can copy.
 - CI publishes `ghcr.io/leeo86/mxl-replay`: `nightly-dev` and `git-<sha7>` from `main`,
   and `X.Y.Z` / `X.Y` / `X` from a `vX.Y.Z` tag. Labels include
   `org.opencontainers.image.source`, `.revision`, `.licenses`, and `io.dmf.mxl.revision`.
@@ -755,7 +765,7 @@ Deployment:
   own preview mode (§8.6); NVENC needs `video` in `NVIDIA_DRIVER_CAPABILITIES`.
 - Pod network, uid 1000, no `hostIPC`. On SIGTERM: release MXL readers and writers,
   DELETE the node from the registry, and with `MXL_CLEANUP_ON_EXIT=true` remove only
-  the function's own output domain, and stop the own MediaMTX. Exit codes 0, 75
+  the function's own output domain (not while another process writes a flow in it), and stop the own MediaMTX. Exit codes 0, 75
   (including a port that will not bind), 78, 143.
 
 ---

@@ -55,6 +55,8 @@ struct HttpBodyFiles
     std::function<void(HttpRequest const& request, std::uint64_t length, int status, std::string const& reason)> failed;
 };
 
+// True when a TCP port can be bound now.
+[[nodiscard]] bool portFree(int port);
 [[nodiscard]] int httpGetStatus(std::string const& host, int port, std::string const& path, int timeoutMs);
 
 class HttpServer
