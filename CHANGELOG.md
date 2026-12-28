@@ -26,6 +26,12 @@ Versions follow [Semantic Versioning](https://semver.org).
 - Slow motion with audio `stretch` was far too loud: a tone came out with peaks up to 90 times its level at 0.5×. It now keeps its level (within about 2 dB).
 - Consolidating a clip on a full library disk gave up the clip's range in the buffer although its files were cut off. It now answers 507 and keeps the range.
 
+### Changed
+
+- The CPU slow motion and mix now blend in v210. On a host without a GPU, a 0.5× blend spent 23.5 ms of the output thread per blended grain, longer than a 50p grain lasts. It decoded two JPEGs into 16-bit frames, blended them and packed the result back, and 4 channels on a 16-vCPU EPYC VM fell behind. Now the decode worker also decodes frame B, each frame once, straight to v210. The output thread blends the two v210 pictures in place (`blendV210`, with AVX2 and SSE4.1 versions picked at run time) in about 1 ms. 4 cameras and 8 slow-motion channels keep up, with about a quarter less CPU. The result is bit-exact with the 16-bit blend (unit tests). Measurements are in `docs/benchmarks/README.md` ("the CPU blend in v210").
+- `mxl-replay-blend-bench` times a blended grain stage by stage, before and after.
+- Each channel without a GPU keeps two more v210 pictures (frame B of a blend and of a mix), about 11 MB at 1080p.
+
 ## 1.10.0 (2026-12-28)
 
 This version refuses camera flows in the wrong format, finds sources that moved, silences channels without a camera, and keeps the replay ready when the NMOS registry is lost.
@@ -80,12 +86,6 @@ This version refuses camera flows in the wrong format, finds sources that moved,
   - the web UI shows a red banner with the error and the cameras, until recording works again.
   Recording still resumes by itself once there is space (`segment_write_recovered` in the log). Readiness is unchanged.
 - The Compose and Kubernetes examples use the `1.9.0` image.
-
-## Unreleased
-
-- The CPU slow motion and mix now blend in v210. On a host without a GPU, a 0.5× blend spent 23.5 ms of the output thread per blended grain, longer than a 50p grain lasts. It decoded two JPEGs into 16-bit frames, blended them and packed the result back, and 4 channels on a 16-vCPU EPYC VM fell behind. Now the decode worker also decodes frame B, each frame once, straight to v210. The output thread blends the two v210 pictures in place (`blendV210`, with AVX2 and SSE4.1 versions picked at run time) in about 1 ms. 4 cameras and 8 slow-motion channels keep up, with about a quarter less CPU. The result is bit-exact with the 16-bit blend (unit tests). Measurements are in `docs/benchmarks/README.md` ("the CPU blend in v210").
-- `mxl-replay-blend-bench` times a blended grain stage by stage, before and after.
-- Each channel without a GPU keeps two more v210 pictures (frame B of a blend and of a mix), about 11 MB at 1080p.
 
 ## 1.8.7 (2026-11-10)
 

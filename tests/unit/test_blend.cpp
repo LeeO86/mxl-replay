@@ -116,7 +116,7 @@ TEST_CASE("a CPU slow motion blends in v210, bit-exact, with frame B decoded ahe
         std::filesystem::remove_all(dir);
         std::map<std::string, std::string> env{{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"},
             {"REPLAY_BUFFER_HOURS", "0.01"}, {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
-            {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"REPLAY_RAMP_FRAMES", "0"}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}};
+            {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"REPLAY_RAMP_FRAMES", "0"}, {"NMOS_HOST_ADDRESS", "192.0.2.10"}, {"HOST_ID", "ci"}};
         {
             auto const loaded = loadConfig(env, {});
             Engine engine(loaded.config);
@@ -184,7 +184,7 @@ TEST_CASE("a CPU blend between two identical stored pictures shows that picture"
     std::filesystem::remove_all(dir);
     std::map<std::string, std::string> env{{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"},
         {"REPLAY_BUFFER_HOURS", "0.01"}, {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
-        {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"REPLAY_RAMP_FRAMES", "0"}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}};
+        {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"REPLAY_RAMP_FRAMES", "0"}, {"NMOS_HOST_ADDRESS", "192.0.2.10"}, {"HOST_ID", "ci"}};
     {
         auto const loaded = loadConfig(env, {});
         Engine engine(loaded.config);
