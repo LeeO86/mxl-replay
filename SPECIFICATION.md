@@ -301,7 +301,8 @@ Per channel (and stored per clip), `motion_mode`:
   silent in every mode: its audio fades out over 2 frames and fades in over 2 frames when
   it plays or goes live (1.5.0; it repeated the frame's samples before).
 - A live channel, or a play position, more than 3 frames away from anything recorded is silent
-  too (the camera is gone, or a gap in the recording). The picture is the nearest recorded one.
+  too (the camera is gone, or a gap in the recording). The picture is the nearest recorded one:
+  a live channel keeps the last picture until the camera is back (decided, not black).
 - Audio comes from the camera being played (angle switch switches audio), or from a
   fixed "atmos" camera (configurable per channel).
 - **Playlist transitions** (1.6.0, §7): a transition into an entry crossfades the two entries'
@@ -543,9 +544,11 @@ per camera and per clip (`…/preview.jpg`, `/api/v1/clips/{id}/thumbnail.jpg`; 
 WebRTC mode of §8.6 only the clip thumbnails, and `/api/v1/preview/map`); the
 status carries the timecodes the UI shows (§5.5), formatted by the server.
 `/livez`, `/readyz`, `/statusz`, `/metrics` on `WEB_PORT`. HTTP starts before the
-retained segments are indexed: `/livez` answers at once, while `/readyz` and the API stay
-503 until the index is built. `/readyz` then says `no_output_flows` until every channel's
-flows are open and, when a registry address is set, `registering` until the Query API has
+retained segments are indexed: `/livez` answers at once (and 503 when a playout or camera reader
+thread made no pass for 10 s: `{"status":"stalled","thread":"playout 1"}`, log
+`media_thread_stalled`; a thread counts from its first pass on, and not while the replay stops), while `/readyz` and the API stay
+503 until the index is built. `/readyz` then says `no_output_flows` until the flows
+of every sender that is on are open (a flow that could not be opened is tried again every second) and, when a registry address is set, `registering` until the Query API has
 listed the node once since the start. A registry that is lost later does not take readiness
 away: the body has `nmos_registered` (asked every 5 s, not in the request), as the metric
 `nmos_registered`. It never waits for camera inputs. The body also has `timing_trusted`:
@@ -680,6 +683,15 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
 - Receivers accept an IS-05 PATCH (`sender_id`, `master_enable`, `transport_params`,
   `activate_immediate`). `master_enable: false` stops reading. The active connection
   is restored from `REPLAY_STATE_DIR` after a restart.
+- A sender's `master_enable: false` stops writing its flow and releases the writer, so the flow goes
+  from the disk; `true` opens it again with the same flow id. The channel's other flows, the preview
+  and the recording go on: flows are made and removed on a thread of their own, not on the playout's.
+  Sender, flow and source stay in NMOS, and IS-04 `subscription.active` is `master_enable`, with or
+  without a camera signal. The state is in `senders.json` in the state directory (`{"off":["1 video"]}`)
+  and is restored at the start. Each change is logged with the client's address (`sender_disabled`,
+  `sender_enabled`). The status has it per channel (`senders`), `GET /api/v1/nmos` as
+  `video_enabled`, `audio_enabled`, `data_enabled`. With `NMOS_ENABLE=false` every sender is on.
+- Two channels, or two cameras, with one label are logged (`same_label`) and shown in the UI, not refused.
 - Static registry. `NMOS_DNS_SD` defaults to false and then disables DNS-SD browse
   and mDNS advertisement. Query API defaults to the registry address on
   registration port + 1. The node href and API endpoints use `NMOS_HOST_ADDRESS`.
@@ -702,9 +714,9 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
 | `REPLAY_INTERP_PRESET` | `balanced` |
 | `REPLAY_SLOWMO_AUDIO` | `mute` |
 | `REPLAY_INPUT_STALL_S` | 2 (seconds without a recorded grain before `recording_stopped`) |
-| `REPLAY_STATE_DIR` | `/config` (catalog, imported settings, IS-05 routes) |
+| `REPLAY_STATE_DIR` (second name `STATE_DIR`) | `/config` (catalog, imported settings, IS-05 routes and senders) |
 | `MXL_DOMAIN_SCAN_PATH` / `MXL_OUTPUT_DOMAIN_DIR` / `MXL_OUTPUT_DOMAIN_ID` | `/Volumes/mxl` / `/Volumes/mxl/replay-<seed-short>` / UUIDv5 from `NMOS_SEED` |
-| `MXL_HISTORY_DURATION` / `MXL_CLEANUP_ON_EXIT` | 2000000000 ns / false |
+| `MXL_HISTORY_DURATION` (second name `MXL_HISTORY_DURATION_NS`) / `MXL_CLEANUP_ON_EXIT` | 2000000000 ns / false |
 | `NMOS_REGISTRY_ADDRESS` / `_PORT`, `NMOS_QUERY_ADDRESS` / `_PORT` | empty / 3210, registry address / registry port + 1 |
 | `NMOS_DNS_SD`, `NMOS_PORT`, `NMOS_SEED`, `NMOS_LABEL`, `NMOS_TAGS`, `NMOS_HOST_ADDRESS` | false, 3302, `HOST_ID-replay`, unset, `{}`, first non-loopback IPv4 |
 | `WEB_PORT` / `SHUTDOWN_TIMEOUT_S` | 8150 / 10 |
@@ -728,10 +740,12 @@ started or while it stopped, do not count),
 cannot be recorded, once per flow: `interlaced`, 1.7.1; `interlaced_bff`, `interlaced_rate`, `rate`, `raster`, 1.8.0),
 `record_invalid_total` (grains that are invalid or were never completed: not recorded),
 `record_audio_missing_total` (frames stored without audio although an audio flow is connected),
+`input_missing_samples_total{input}` (audio samples, per channel, of frames whose audio was not there in time or
+was skipped with a picture that was dropped or invalid; it also counts while the video is recorded and the connected audio flow is gone),
 `input_flow_opens_total{camera,kind}` (how often a flow was opened), `buffer_seconds`, `jpeg_encode_seconds`,
 `record_last_frame_age_seconds` (since the newest recorded frame, counted from the
 process start at most; also `last_frame_age_s` per camera in the status); per channel
-`channel_state`, `speed`, `motion_mode` (info), `late_grains_total`,
+`channel_state`, `sender_enabled{channel,sender}` (`video`, `audio`, `data`), `speed`, `motion_mode` (info), `late_grains_total`,
 `frame_gpu_seconds` (histogram by stage: decode, flow, interpolate, pack; only `flow` is
 measured, 1.4.1), `playout_seconds{channel,stage}` and `playout_repeated_pictures_total` (§5.1, 1.8.3),
 `decode_ahead_frames_total{channel,result}` and `decode_ahead_wait_seconds{channel}` (§5.1, 1.8.5),
@@ -758,11 +772,12 @@ Deployment:
   field-order patterns), the replay, mxl-webrtc-monitor on the channel outputs; and a
   Kubernetes Deployment that an installation can copy.
 - CI publishes `ghcr.io/leeo86/mxl-replay`: `nightly-dev` and `git-<sha7>` from `main`,
-  and `X.Y.Z` / `X.Y` / `X` from a `vX.Y.Z` tag. Labels include
+  and `X.Y.Z` from a `vX.Y.Z` tag, built only after all tests passed on that commit. Labels include
   `org.opencontainers.image.source`, `.revision`, `.licenses`, and `io.dmf.mxl.revision`.
   The reference-harness image is built in CI but not published by default.
   The image carries the official MediaMTX binary (pinned, MIT, with its licence) for the
-  own preview mode (§8.6); NVENC needs `video` in `NVIDIA_DRIVER_CAPABILITIES`.
+  own preview mode (§8.6). `THIRD_PARTY_LICENSES.md` lists the third-party software in the image
+  (`docker/third-party.sh` makes it in the build); the licence texts are in `/usr/share/doc/mxl-replay/`. NVENC needs `video` in `NVIDIA_DRIVER_CAPABILITIES`.
 - Pod network, uid 1000, no `hostIPC`. On SIGTERM: release MXL readers and writers,
   DELETE the node from the registry, and with `MXL_CLEANUP_ON_EXIT=true` remove only
   the function's own output domain (not while another process writes a flow in it), and stop the own MediaMTX. Exit codes 0, 75

@@ -3,6 +3,8 @@
 #include "playout/shotbox.hpp"
 
 #include <cstdint>
+#include <functional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -10,6 +12,14 @@ struct sqlite3;
 
 namespace replay
 {
+// A change could not be written (a full or failing disk, a locked file). The API answers 507.
+class NotSavedError : public std::runtime_error
+{
+public:
+    using std::runtime_error::runtime_error;
+};
+
+// Every function that changes the catalog throws NotSavedError when the change is not stored.
 class Catalog
 {
 public:
@@ -20,6 +30,9 @@ public:
 
     void open(std::string const& path);
     void close();
+
+    // Does the changes `work` makes all or none.
+    void change(std::function<void()> const& work);
 
     void upsertClip(ClipRef const& clip);
     void deleteClip(std::string const& id);

@@ -182,6 +182,9 @@ bool writeConfigFile(std::string const& path, std::map<std::string, std::string>
 // left out: replay starts with env, the config file and the defaults.
 [[nodiscard]] LoadedConfig loadStartupConfig(std::map<std::string, std::string> const& env, std::map<std::string, std::string> const& file,
     std::string const& statePath);
+// The settings under their own names: MXL_HISTORY_DURATION_NS and STATE_DIR are second names of MXL_HISTORY_DURATION
+// and REPLAY_STATE_DIR. Throws ConfigError when both are there with different values.
+[[nodiscard]] std::map<std::string, std::string> withOwnNames(std::map<std::string, std::string> values);
 [[nodiscard]] std::string stateDirectory(std::map<std::string, std::string> const& env, std::map<std::string, std::string> const& file);
 [[nodiscard]] std::string exportKeyValue(Config const& config);
 [[nodiscard]] std::string hostnameString();

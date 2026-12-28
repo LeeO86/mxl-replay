@@ -22,10 +22,12 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -78,6 +80,25 @@ enum class ClipEdit
     OverCap,      // the range grows while clips keep REPLAY_PROTECT_MAX_PCT of the storage
 };
 
+// Whether the media threads move (/livez, SPECIFICATION.md §8.1). Each reports every pass, with or without a signal.
+class ThreadWatch
+{
+public:
+    using Clock = std::chrono::steady_clock;
+    // `thread` made a pass. It is watched from its first one on: a slow start is not a stall.
+    void beat(std::string const& thread, Clock::time_point now = Clock::now());
+    // The replay stops: nothing is watched any more.
+    void stop();
+    // A thread that made no pass for 10 s, or "". Logs when that changes.
+    [[nodiscard]] std::string stalled(Clock::time_point now = Clock::now());
+
+private:
+    std::mutex mutex_;
+    std::map<std::string, Clock::time_point> beats_;
+    bool stopped_ = false;
+    std::string logged_;
+};
+
 class Engine
 {
 public:
@@ -99,6 +120,7 @@ public:
         std::atomic<bool> nmosRegistered{false};    // the registry has the node now
         std::atomic<bool> nmosWasRegistered{false}; // it had the node once since the start
         std::atomic<bool> timingTrusted{true};      // the kernel's TAI offset is right
+        ThreadWatch threads;                        // /livez: the playout and camera reader threads
     };
     [[nodiscard]] Health& health() { return health_; }
 
@@ -210,6 +232,14 @@ public:
     // False when the route changed.
     bool setRouteState(int camera, int phase, bool video, Route const& expected, std::string const& state);
     [[nodiscard]] Route route(int camera, int phase, bool video) const;
+
+    // IS-05 master_enable of a channel's sender. Off: its flow is not written and not on the disk (the MXL bridge
+    // follows). Kept in the state directory's senders.json. `client` made the change (log). Nothing else than an
+    // IS-05 activation switches a sender off; without NMOS every sender is on.
+    void setSender(int channel, SenderKind kind, bool enabled, std::string const& client);
+    [[nodiscard]] bool senderEnabled(int channel, SenderKind kind) const;
+    // Waits until a sender changed after change number `seen`, at most `most`; returns the last change number.
+    std::uint64_t waitForSenders(std::uint64_t seen, std::chrono::milliseconds most);
 
     [[nodiscard]] std::string exportConfigJson() const;
     struct ImportResult
@@ -464,6 +494,9 @@ private:
     // Whether the mosaic is drawn for the house grain at `taiNs`.
     [[nodiscard]] bool mosaicDue(std::uint64_t taiNs) const;
     void loadRoutes();
+    void loadSenders();
+    // Logs channels, and cameras, with the same label: controllers connect by label (lock held).
+    void warnSameLabels() const;
     [[nodiscard]] std::string routesJson() const;
     // Writes settings_ to the state directory's config.json (lock held). False with `error` when it cannot.
     bool saveSettings(std::string& error) const;
@@ -500,6 +533,12 @@ private:
     // Held over a change of the routes and its file, so the files are written in order. The file is
     // written without mutex_: playout takes that one for every grain.
     std::mutex routesFileMutex_;
+    // The senders that are off. Its own lock: the playout does not wait for its file.
+    mutable std::mutex sendersMutex_;
+    std::condition_variable sendersChanged_;
+    std::set<std::pair<int, SenderKind>> sendersOff_;
+    std::uint64_t senderChanges_ = 0;
+    std::mutex sendersFileMutex_; // as routesFileMutex_
     bool gpu_ = false;
     double storageBps_ = 0;
     // Bytes the recorder wrote, and the write rate made from them by updateMetrics.

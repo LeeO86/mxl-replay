@@ -139,13 +139,52 @@ struct MxlBridge::Impl
 {
 #if defined(REPLAY_WITH_MXL)
     mxlInstance instance = nullptr;
-    struct Writer
+    // The flow of one sender. The playout holds `mutex` while it writes a grain, the sender thread only to hand the
+    // writer over: making and removing a flow (hundreds of MB) never holds up the channel's other flows.
+    struct Output
     {
-        mxlFlowWriter video = nullptr;
-        mxlFlowWriter audio = nullptr;
-        mxlFlowWriter anc = nullptr;
+        int channel = 0;
+        SenderKind kind = SenderKind::Video;
+        std::string flowId;
+        std::string definition;
+        std::string options;
+        std::mutex mutex;
+        mxlFlowWriter writer = nullptr;
+        bool failed = false; // the last try to open it (the sender thread, and start())
     };
-    std::vector<Writer> writers;
+    std::vector<std::unique_ptr<Output>> outputs; // kSenderKinds per channel, in that order
+
+    [[nodiscard]] Output& output(int channel, SenderKind kind)
+    {
+        return *outputs[static_cast<std::size_t>(channel - 1) * kSenderKinds.size() + static_cast<std::size_t>(kind)];
+    }
+    void open(Output& output)
+    {
+        mxlFlowWriter writer = nullptr;
+        bool created = false;
+        bool const ok = mxlCreateFlowWriter(instance, output.definition.c_str(), output.options.c_str(), &writer, nullptr, &created) == MXL_STATUS_OK && writer != nullptr;
+        if (!ok && !output.failed)
+        {
+            logError("mxl_output_flow_failed", {{"channel", std::to_string(output.channel)}, {"sender", senderKindName(output.kind)}, {"flow", output.flowId}});
+        }
+        output.failed = !ok;
+        std::lock_guard lock{output.mutex};
+        output.writer = ok ? writer : nullptr;
+    }
+    // The last writer of a flow removes its files.
+    void close(Output& output)
+    {
+        mxlFlowWriter writer = nullptr;
+        {
+            std::lock_guard lock{output.mutex};
+            std::swap(writer, output.writer);
+        }
+        if (writer != nullptr)
+        {
+            mxlReleaseFlowWriter(instance, writer);
+        }
+        output.failed = false;
+    }
     struct Reader
     {
         mxlFlowReader handle = nullptr;
@@ -193,10 +232,23 @@ void MxlBridge::start()
     auto const& ids = engine_.ids();
     mxlRational const rate{cfg.format.rateNum, cfg.format.rateDen};
     (void)rate;
-    bool flowsOpen = true;
     for (auto const& channel : cfg.channelList)
     {
-        Impl::Writer writer;
+        auto add = [&](SenderKind kind, std::string const& flowId, std::string definition, std::string options) {
+            auto output = std::make_unique<Impl::Output>();
+            output->channel = channel.index;
+            output->kind = kind;
+            output->flowId = flowId;
+            output->definition = std::move(definition);
+            output->options = std::move(options);
+            // A flow that a killed instance left behind is opened too when its sender is off: closing it removes it.
+            std::error_code ec;
+            if (engine_.senderEnabled(channel.index, kind) || std::filesystem::exists(std::filesystem::path(cfg.outputDomainDir) / (flowId + ".mxl-flow"), ec))
+            {
+                impl_->open(*output);
+            }
+            impl_->outputs.push_back(std::move(output));
+        };
         auto videoDef = std::string("{\"id\":\"") + ids.videoFlow(channel.index, cfg.format.token()) +
                         "\",\"format\":\"urn:x-nmos:format:video\",\"label\":\"" + channel.label +
                         "\",\"tags\":{\"urn:x-nmos:tag:grouphint/v1.0\":[\"" + channel.label + ":Video\"]},\"media_type\":\"video/v210\",\"grain_rate\":{\"numerator\":" +
@@ -207,35 +259,24 @@ void MxlBridge::start()
                         ",\"bit_depth\":10},{\"name\":\"Cb\",\"width\":" + std::to_string(cfg.format.width / 2) + ",\"height\":" +
                         std::to_string(cfg.format.height) + ",\"bit_depth\":10},{\"name\":\"Cr\",\"width\":" + std::to_string(cfg.format.width / 2) +
                         ",\"height\":" + std::to_string(cfg.format.height) + ",\"bit_depth\":10}]}";
-        bool created = false;
-        mxlFlowConfigInfo info{};
-        if (mxlCreateFlowWriter(impl_->instance, videoDef.c_str(), "{}", &writer.video, &info, &created) != MXL_STATUS_OK)
-        {
-            logWarn("mxl_video_writer_failed", {{"channel", std::to_string(channel.index)}});
-        }
+        add(SenderKind::Video, ids.videoFlow(channel.index, cfg.format.token()), std::move(videoDef), "{}");
         auto audioDef = std::string("{\"id\":\"") + ids.audioFlow(channel.index) + "\",\"format\":\"urn:x-nmos:format:audio\",\"label\":\"" + channel.label +
                         "\",\"tags\":{\"urn:x-nmos:tag:grouphint/v1.0\":[\"" + channel.label +
                         ":Audio\"]},\"media_type\":\"audio/float32\",\"sample_rate\":{\"numerator\":48000,\"denominator\":1},\"channel_count\":2,\"bit_depth\":32}";
         // One commit per frame: the hint is the smallest one (1601 of 1601 and 1602 samples at 29.97), so no reader waits longer.
         auto const commit = 48000LL * cfg.format.rateDen / cfg.format.rateNum;
-        auto const audioOptions = "{\"maxCommitBatchSizeHint\":" + std::to_string(commit) + "}";
-        mxlCreateFlowWriter(impl_->instance, audioDef.c_str(), audioOptions.c_str(), &writer.audio, nullptr, &created);
+        add(SenderKind::Audio, ids.audioFlow(channel.index), std::move(audioDef), "{\"maxCommitBatchSizeHint\":" + std::to_string(commit) + "}");
         // An interlaced video's ANC runs at the field rate (MXL does not double a data flow).
         auto ancDef = std::string("{\"id\":\"") + ids.dataFlow(channel.index, cfg.format.token()) + "\",\"format\":\"urn:x-nmos:format:data\",\"label\":\"" +
                       channel.label + "\",\"tags\":{\"urn:x-nmos:tag:grouphint/v1.0\":[\"" + channel.label +
                       ":Data\"]},\"media_type\":\"video/smpte291\",\"grain_rate\":{\"numerator\":" +
                       std::to_string(cfg.format.rateNum * (cfg.format.interlaced ? 2 : 1)) + ",\"denominator\":" + std::to_string(cfg.format.rateDen) + "}}";
-        mxlCreateFlowWriter(impl_->instance, ancDef.c_str(), "{}", &writer.anc, nullptr, &created);
-        flowsOpen = flowsOpen && writer.video != nullptr && writer.audio != nullptr && writer.anc != nullptr;
-        impl_->writers.push_back(writer);
-    }
-    engine_.health().outputFlows = flowsOpen;
-    if (!flowsOpen)
-    {
-        logError("mxl_output_flows_failed", {{"dir", cfg.outputDomainDir}});
+        add(SenderKind::Data, ids.dataFlow(channel.index, cfg.format.token()), std::move(ancDef), "{}");
     }
     active_ = true;
     run_ = true;
+    applySenders();
+    threads_.emplace_back([this] { watchSenders(); });
     for (auto const& camera : cfg.cameras)
     {
         for (int phase = 1; phase <= camera.phases; ++phase)
@@ -245,6 +286,41 @@ void MxlBridge::start()
     }
     logInfo("mxl_started", {{"domain", cfg.outputDomainId}});
 #endif
+}
+
+// Opens the flows of the senders that are on and closes the others. False when one could not be opened.
+bool MxlBridge::applySenders()
+{
+#if defined(REPLAY_WITH_MXL)
+    bool ok = true;
+    for (auto& output : impl_->outputs)
+    {
+        bool const enabled = engine_.senderEnabled(output->channel, output->kind);
+        if (enabled && output->writer == nullptr)
+        {
+            impl_->open(*output);
+        }
+        else if (!enabled)
+        {
+            impl_->close(*output);
+        }
+        ok = ok && !output->failed;
+    }
+    engine_.health().outputFlows = ok;
+    return ok;
+#else
+    return true;
+#endif
+}
+
+// The sender thread: IS-05 switched a sender, or a flow could not be opened and is tried again every second.
+void MxlBridge::watchSenders()
+{
+    std::uint64_t seen = 0;
+    while (run_.load())
+    {
+        seen = engine_.waitForSenders(seen, std::chrono::milliseconds(applySenders() ? 200 : 1000));
+    }
 }
 
 void MxlBridge::stop()
@@ -261,22 +337,11 @@ void MxlBridge::stop()
 #if defined(REPLAY_WITH_MXL)
     if (impl_ != nullptr && impl_->instance != nullptr)
     {
-        for (auto& writer : impl_->writers)
+        for (auto& output : impl_->outputs)
         {
-            if (writer.video != nullptr)
-            {
-                mxlReleaseFlowWriter(impl_->instance, writer.video);
-            }
-            if (writer.audio != nullptr)
-            {
-                mxlReleaseFlowWriter(impl_->instance, writer.audio);
-            }
-            if (writer.anc != nullptr)
-            {
-                mxlReleaseFlowWriter(impl_->instance, writer.anc);
-            }
+            impl_->close(*output);
         }
-        impl_->writers.clear();
+        impl_->outputs.clear();
         for (auto& reader : impl_->readers)
         {
             if (reader.handle != nullptr)
@@ -299,14 +364,22 @@ void MxlBridge::publish(int channel, RenderedFrame const& frame, std::uint64_t t
     (void)frame;
     (void)taiNs;
 #else
-    if (!active_ || channel < 1 || channel > static_cast<int>(impl_->writers.size()))
+    if (!active_ || channel < 1 || channel > static_cast<int>(impl_->outputs.size() / kSenderKinds.size()))
     {
         return;
     }
     auto const& cfg = engine_.config();
     mxlRational const rate{cfg.format.rateNum, cfg.format.rateDen};
     auto const index = mxlTimestampToIndex(&rate, taiNs);
-    auto& writer = impl_->writers[static_cast<std::size_t>(channel - 1)];
+    // The two flows are locked one after the other, each only for its own grain.
+    auto write = [&](SenderKind kind, auto&& grains) {
+        auto& output = impl_->output(channel, kind);
+        std::lock_guard lock{output.mutex};
+        if (output.writer != nullptr)
+        {
+            grains(output.writer);
+        }
+    };
     // Opens grain `grain`, lets `fill(payload, grainSize)` write it, and commits it whole.
     auto writeGrain = [](mxlFlowWriter handle, std::uint64_t grain, auto&& fill) {
         mxlGrainInfo info{};
@@ -324,13 +397,13 @@ void MxlBridge::publish(int channel, RenderedFrame const& frame, std::uint64_t t
     };
     if (!cfg.format.interlaced)
     {
-        if (writer.video != nullptr && !frame.v210.empty())
+        if (!frame.v210.empty())
         {
-            writeGrain(writer.video, index, copy(frame.v210));
+            write(SenderKind::Video, [&](mxlFlowWriter writer) { writeGrain(writer, index, copy(frame.v210)); });
         }
-        if (writer.anc != nullptr && !frame.anc.empty())
+        if (!frame.anc.empty())
         {
-            writeGrain(writer.anc, index, copy(frame.anc));
+            write(SenderKind::Data, [&](mxlFlowWriter writer) { writeGrain(writer, index, copy(frame.anc)); });
         }
     }
     else
@@ -341,19 +414,21 @@ void MxlBridge::publish(int channel, RenderedFrame const& frame, std::uint64_t t
         auto const fieldBytes = rowBytes * static_cast<std::size_t>(cfg.format.height / 2);
         for (std::uint64_t grain = 2 * index; grain <= 2 * index + 1; ++grain)
         {
-            if (writer.video != nullptr && frame.v210.size() >= 2 * fieldBytes)
+            if (frame.v210.size() >= 2 * fieldBytes)
             {
-                writeGrain(writer.video, grain, [&](std::uint8_t* payload, std::size_t size) {
-                    if (size >= fieldBytes)
-                    {
-                        extractField(frame.v210.data(), rowBytes, cfg.format.height, fieldParity(grain, false), payload);
-                    }
+                write(SenderKind::Video, [&](mxlFlowWriter writer) {
+                    writeGrain(writer, grain, [&](std::uint8_t* payload, std::size_t size) {
+                        if (size >= fieldBytes)
+                        {
+                            extractField(frame.v210.data(), rowBytes, cfg.format.height, fieldParity(grain, false), payload);
+                        }
+                    });
                 });
             }
             auto const& anc = grain % 2 == 0 ? frame.anc : frame.ancSecond;
-            if (writer.anc != nullptr && !anc.empty())
+            if (!anc.empty())
             {
-                writeGrain(writer.anc, grain, copy(anc));
+                write(SenderKind::Data, [&](mxlFlowWriter writer) { writeGrain(writer, grain, copy(anc)); });
             }
         }
     }
@@ -367,15 +442,16 @@ void MxlBridge::publishAudio(int channel, std::vector<float> const& audio, std::
     (void)audio;
     (void)taiNs;
 #else
-    if (!active_ || channel < 1 || channel > static_cast<int>(impl_->writers.size()))
+    if (!active_ || channel < 1 || channel > static_cast<int>(impl_->outputs.size() / kSenderKinds.size()))
     {
         return;
     }
     auto const& cfg = engine_.config();
     mxlRational const rate{cfg.format.rateNum, cfg.format.rateDen};
     auto const index = mxlTimestampToIndex(&rate, taiNs);
-    auto& writer = impl_->writers[static_cast<std::size_t>(channel - 1)];
-    if (writer.audio != nullptr && !audio.empty())
+    auto& output = impl_->output(channel, SenderKind::Audio);
+    std::lock_guard lock{output.mutex};
+    if (output.writer != nullptr && !audio.empty())
     {
         // The frame's samples [first, end) at 48 kHz, addressed by their end index; each
         // channel has its own ring (`stride` apart), possibly wrapped into two fragments.
@@ -383,7 +459,7 @@ void MxlBridge::publishAudio(int channel, std::vector<float> const& audio, std::
         auto const end = audioSamplesUntil(index + 1, cfg.format.rateNum, cfg.format.rateDen, 48000);
         auto const count = std::min(static_cast<std::size_t>(end - first), audio.size() / 2);
         mxlMutableWrappedMultiBufferSlice slices{};
-        if (count > 0 && mxlFlowWriterOpenSamples(writer.audio, first + count, count, &slices) == MXL_STATUS_OK)
+        if (count > 0 && mxlFlowWriterOpenSamples(output.writer, first + count, count, &slices) == MXL_STATUS_OK)
         {
             for (std::size_t channel = 0; channel < slices.count && channel < 2; ++channel)
             {
@@ -397,7 +473,7 @@ void MxlBridge::publishAudio(int channel, std::vector<float> const& audio, std::
                     }
                 }
             }
-            mxlFlowWriterCommitSamples(writer.audio);
+            mxlFlowWriterCommitSamples(output.writer);
         }
     }
 #endif
@@ -638,13 +714,19 @@ void MxlBridge::readInput(int camera, int phase)
     // Logs once when the camera's audio stops while its video records, and again when it is back.
     auto const period = framePeriodNs(cfg.format.rateNum, cfg.format.rateDen);
     AudioWatch audioWatch{static_cast<std::uint64_t>(std::ceil(cfg.inputStallS * 1e9 / static_cast<double>(period)))};
-    auto watchAudio = [&](bool samples) {
+    // The audio of frame `index` that was not there in time, or was skipped with its picture.
+    auto missingSamples = [&](std::uint64_t index, std::uint64_t frames) {
+        auto const count = audioSamplesUntil(index + frames, cfg.format.rateNum, cfg.format.rateDen, 48000) - audioSamplesUntil(index, cfg.format.rateNum, cfg.format.rateDen, 48000);
+        engine_.metrics().inc("input_missing_samples_total", {{"input", std::to_string(camera)}}, static_cast<double>(count));
+    };
+    auto watchAudio = [&](std::uint64_t index, bool samples) {
         if (audioProblem == "off")
         {
             audioWatch.reset();
             return;
         }
         engine_.metrics().inc("record_audio_missing_total", {{"camera", std::to_string(camera)}}, samples ? 0 : 1);
+        missingSamples(index, samples ? 0 : 1);
         std::uint64_t gap = 0;
         auto const change = audioWatch.frame(samples, &gap);
         if (change == AudioWatch::Change::Stopped)
@@ -779,6 +861,7 @@ void MxlBridge::readInput(int camera, int phase)
                 if (input.wait.lateIsDrop(mxlGetTime(), input.historyNs))
                 {
                     engine_.countDropped(camera, 1);
+                    missingSamples(input.next, audio.reader != nullptr ? 1 : 0);
                 }
                 continue;
             }
@@ -812,7 +895,7 @@ void MxlBridge::readInput(int camera, int phase)
                 {
                     // Taken by the next frame this phase stores, which is this grain's.
                     auto pcm = readAudio(input.next);
-                    watchAudio(!pcm.empty());
+                    watchAudio(input.next, !pcm.empty());
                     engine_.ingestAudio(camera, mxlIndexToTimestamp(&rate, input.next), std::move(pcm), 2);
                 }
                 if (input.interlaced)
@@ -834,6 +917,7 @@ void MxlBridge::readInput(int camera, int phase)
             }
             else
             {
+                missingSamples(input.next, audio.reader != nullptr ? 1 : 0);
                 skip();
             }
         }
@@ -843,8 +927,10 @@ void MxlBridge::readInput(int camera, int phase)
         }
         return read;
     };
+    auto const name = "camera " + std::to_string(camera) + (phase > 1 ? " phase " + std::to_string(phase) : std::string{});
     while (run_.load())
     {
+        engine_.health().threads.beat(name);
         if (!step())
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));

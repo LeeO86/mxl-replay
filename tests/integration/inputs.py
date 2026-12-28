@@ -213,11 +213,13 @@ def wanted(name):
 
 # Part 1. Each case gets the running writer (OLD_Y) and returns once the source is back, with its luma.
 def gone(seconds):
-    """While the source is away the camera says that it does not record, and the channel is silent."""
+    """While the source is away the camera says that it does not record, the channel is silent and keeps the last picture."""
     time.sleep(2)
     if camera()["recording"] or sound() > 0.05:
         raise AssertionError(f"the source is away for 2 s: recording {camera()['recording']}, sound {sound()}")
     time.sleep(seconds - 2)
+    if not near(luma(), OLD_Y):
+        raise AssertionError(f"the last picture is not kept: luma {luma()} after {seconds} s")
 
 
 def paused(writer):
@@ -445,12 +447,14 @@ def sources():
         reset()
         write("--invalid-every", 2)
         wait_for(lambda: near(luma(), OLD_Y), LIMIT_S)
-        before = metric("record_frames_total")
+        before, missing = metric("record_frames_total"), metric("input_missing_samples_total")
         values = set()
         until = time.monotonic() + 4
         while time.monotonic() < until:
             values.add(luma())
         frames = metric("record_frames_total") - before
+        missing = metric("input_missing_samples_total") - missing
+        expect("invalid_grains: the audio skipped with the pictures is counted", 80 * 960 <= missing <= 120 * 960, f"{missing:.0f} samples in 4 s")
         expect("invalid_grains", all(near(value, OLD_Y) for value in values) and 80 <= frames <= 120, f"luma {sorted(values)}, {frames:.0f} frames in 4 s")
     stop()
 

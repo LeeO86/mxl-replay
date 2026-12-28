@@ -59,6 +59,15 @@ const recording = computed(() => {
 });
 // Cameras whose frames cannot be written (full disk or I/O error): recording is lost until it clears.
 const writeErrors = computed(() => cameras.value.filter((c) => c.write_error));
+// Outputs that IS-05 switched off (master_enable false): their flows are not written.
+const sendersOff = computed(() =>
+  channels.value.flatMap((c) => Object.entries(c.senders || {}).filter(([, on]) => !on).map(([kind]) => `${c.label} ${kind}`)),
+);
+// Controllers connect by label: two channels or two cameras with one label cannot be told apart.
+const sameLabels = computed(() => {
+  const twice = (items) => items.map((i) => i.label).filter((label, i, all) => all.indexOf(label) !== i);
+  return [...new Set([...twice(cameras.value), ...twice(channels.value)])];
+});
 const lowDisk = computed(() => (status.value?.free_bytes ?? Infinity) < 20 * 1024 ** 3);
 const gpuText = computed(() => {
   if (!status.value) return "";
@@ -178,6 +187,8 @@ onUnmounted(() => {
       Not recording: frames cannot be written to the buffer storage ({{ writeErrors[0].write_error }}) on
       {{ writeErrors.map((c) => c.label || `camera ${c.index}`).join(", ") }}. Free space on the storage; recording resumes by itself.
     </div>
+    <div v-if="sendersOff.length" class="banner warn">Off by NMOS, not sent: {{ sendersOff.join(", ") }}.</div>
+    <div v-if="sameLabels.length" class="banner warn">The same label twice: {{ sameLabels.join(", ") }}. NMOS controllers cannot tell them apart.</div>
     <div v-if="state.error" class="banner bad">
       {{ state.error }}
       <span class="spacer"></span>

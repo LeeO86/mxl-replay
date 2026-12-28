@@ -288,6 +288,8 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     std::filesystem::remove_all(uploadDirectory(), ec);
     std::filesystem::create_directories(uploadDirectory(), ec);
     loadRoutes();
+    loadSenders();
+    warnSameLabels();
     gpu_ = cudaFlowAvailable();
     auto const period = framePeriodNs(config_.format.rateNum, config_.format.rateDen);
     if (config_.odirect)
@@ -2327,7 +2329,7 @@ std::string Engine::createClip(int channel, std::string const& name, bool allAng
         return {};
     }
     auto const group = "group-" + std::to_string(clipSerial_);
-    std::string first;
+    std::vector<ClipRef> clips;
     int const from = allAngles ? 1 : runtime.scheduler.camera;
     int const to = allAngles ? static_cast<int>(cameras_.size()) : runtime.scheduler.camera;
     for (int camera = from; camera <= to; ++camera)
@@ -2361,18 +2363,24 @@ std::string Engine::createClip(int channel, std::string const& name, bool allAng
         clip.tags = tags;
         clip.end = EndAction::Freeze;
         clip.groupId = allAngles ? group : "";
-        catalog_.upsertClip(clip);
-        ++catalogVersion_;
-        if (auto* ring = ringOf(camera))
+        clips.push_back(clip);
+    }
+    // All angles or none: throws when they cannot be saved.
+    catalog_.change([&] {
+        for (auto const& clip : clips)
+        {
+            catalog_.upsertClip(clip);
+        }
+    });
+    ++catalogVersion_;
+    for (auto const& clip : clips)
+    {
+        if (auto* ring = ringOf(clip.camera))
         {
             ring->protect(clip.inNs, clip.outNs);
         }
-        if (first.empty())
-        {
-            first = clip.id;
-        }
     }
-    return first;
+    return clips.front().id;
 }
 
 ClipEdit Engine::updateClip(ClipRef clip, bool force)
@@ -2591,7 +2599,7 @@ std::string Engine::createPlaylist(std::string const& name, std::vector<Playlist
     playlist.entries = entries;
     playlist.loop = loop;
     playlist.aux = aux;
-    catalog_.upsertPlaylist(playlist);
+    catalog_.change([&] { catalog_.upsertPlaylist(playlist); });
     ++catalogVersion_;
     return playlist.id;
 }
@@ -2608,7 +2616,7 @@ bool Engine::updatePlaylist(Catalog::Playlist const& playlist)
     {
         stored.name = stored.id;
     }
-    catalog_.upsertPlaylist(stored);
+    catalog_.change([&] { catalog_.upsertPlaylist(stored); });
     ++catalogVersion_;
     // A channel playing the playlist stays on its entry: the same clip nearest its old place,
     // else the same place (or the last entry).
@@ -2644,7 +2652,7 @@ bool Engine::deletePlaylist(std::string const& id)
     {
         return false;
     }
-    catalog_.deletePlaylist(id);
+    catalog_.change([&] { catalog_.deletePlaylist(id); });
     ++catalogVersion_;
     // A channel whose idle playlist it was has none any more.
     bool changed = false;
@@ -2818,7 +2826,15 @@ std::string Engine::storeUpload(UploadSource const& source, std::string const& n
         item.samples = static_cast<std::int64_t>(result.audioSamples);
         item.createdNs = taiNowNs();
         std::lock_guard lock{mutex_};
-        catalog_.upsertAudioItem(item);
+        try
+        {
+            catalog_.upsertAudioItem(item);
+        }
+        catch (NotSavedError const&)
+        {
+            std::filesystem::remove(audioPath, ec);
+            throw;
+        }
         ++catalogVersion_;
         error.clear();
         return audioId;
@@ -2846,7 +2862,16 @@ std::string Engine::storeUpload(UploadSource const& source, std::string const& n
     clip.audio = "mute";
     clip.library = true;
     clip.end = EndAction::Freeze;
-    catalog_.upsertClip(clip);
+    try
+    {
+        catalog_.upsertClip(clip);
+    }
+    catch (NotSavedError const&)
+    {
+        library_->unprotect(clip.inNs, clip.outNs);
+        library_->discardFrom(origin);
+        throw;
+    }
     ++catalogVersion_;
     return clip.id;
 }
@@ -2894,16 +2919,18 @@ bool Engine::deleteAudioItem(std::string const& id)
     {
         return false;
     }
-    catalog_.deleteAudioItem(id);
-    // The playlists that used it lose their aux track.
-    for (auto playlist : catalog_.playlists())
-    {
-        if (playlist.aux.source == id)
+    catalog_.change([&] {
+        catalog_.deleteAudioItem(id);
+        // The playlists that used it lose their aux track.
+        for (auto playlist : catalog_.playlists())
         {
-            playlist.aux.source.clear();
-            catalog_.upsertPlaylist(playlist);
+            if (playlist.aux.source == id)
+            {
+                playlist.aux.source.clear();
+                catalog_.upsertPlaylist(playlist);
+            }
         }
-    }
+    });
     ++catalogVersion_;
     std::error_code ec;
     std::filesystem::remove(audioItemPath(id), ec);
@@ -2933,7 +2960,8 @@ std::string Engine::exportClip(std::string const& id, std::string& error)
     }
     // Reads, decoding and file writes run without the engine lock (the ring has its own).
     auto const dir = libraryDir_ + "/" + id;
-    std::filesystem::create_directories(dir);
+    std::error_code ec; // a full disk shows at the first file
+    std::filesystem::create_directories(dir, ec);
     std::vector<float> audio;
     int index = 0;
     for (std::uint64_t tai = clip.inNs; tai <= clip.outNs; tai += period)
@@ -2947,12 +2975,20 @@ std::string Engine::exportClip(std::string const& id, std::string& error)
         auto const jpeg = encodeJpeg422(frame, config_.jpegQuality);
         std::ofstream out(dir + "/frame_" + std::to_string(index) + ".jpg", std::ios::binary);
         out.write(reinterpret_cast<char const*>(jpeg.data()), static_cast<std::streamsize>(jpeg.size()));
+        if (!out.flush())
+        {
+            throw NotSavedError("the clip's files could not be written in " + dir);
+        }
         audio.insert(audio.end(), stored->audio.begin(), stored->audio.end());
         ++index;
     }
     auto const wav = writeWav(audio, 2, 48000);
     std::ofstream wavOut(dir + "/audio.wav", std::ios::binary);
     wavOut.write(reinterpret_cast<char const*>(wav.data()), static_cast<std::streamsize>(wav.size()));
+    if (!wavOut.flush())
+    {
+        throw NotSavedError("the clip's files could not be written in " + dir);
+    }
     return dir;
 }
 
@@ -3115,6 +3151,130 @@ bool Engine::setRouteState(int camera, int phase, bool video, Route const& expec
 }
 
 
+void ThreadWatch::beat(std::string const& thread, Clock::time_point now)
+{
+    std::lock_guard lock{mutex_};
+    beats_[thread] = now;
+}
+
+void ThreadWatch::stop()
+{
+    std::lock_guard lock{mutex_};
+    stopped_ = true;
+}
+
+std::string ThreadWatch::stalled(Clock::time_point now)
+{
+    std::lock_guard lock{mutex_};
+    std::string found;
+    for (auto const& [thread, last] : beats_)
+    {
+        if (!stopped_ && now - last > std::chrono::seconds(10))
+        {
+            found = thread;
+            break;
+        }
+    }
+    if (found != logged_)
+    {
+        found.empty() ? logInfo("media_threads_ok") : logError("media_thread_stalled", {{"thread", found}});
+        logged_ = found;
+    }
+    return found;
+}
+
+void Engine::warnSameLabels() const
+{
+    auto const check = [](char const* kind, auto const& items) {
+        for (auto a = items.begin(); a != items.end(); ++a)
+        {
+            for (auto b = std::next(a); b != items.end(); ++b)
+            {
+                if (a->label == b->label)
+                {
+                    logWarn("same_label", {{"kind", kind}, {"label", a->label}, {"first", std::to_string(a->index)}, {"second", std::to_string(b->index)}});
+                }
+            }
+        }
+    };
+    check("camera", config_.cameras);
+    check("channel", config_.channelList);
+}
+
+void Engine::loadSenders()
+{
+    auto const path = config_.stateDir + "/senders.json";
+    std::ifstream in(path);
+    if (!in || !config_.nmosEnable)
+    {
+        return;
+    }
+    std::stringstream text;
+    text << in.rdbuf();
+    Json doc;
+    if (!parseJson(text.str(), doc) || doc.kind != Json::Kind::Object)
+    {
+        logError("state_senders_invalid", {{"path", path}});
+        return;
+    }
+    for (auto const& [key, member] : doc.members)
+    {
+        for (auto const& item : member.items)
+        {
+            for (auto const kind : kSenderKinds)
+            {
+                // "1 video"
+                auto const suffix = std::string(" ") + senderKindName(kind);
+                int const channel = std::atoi(item.text.c_str());
+                if (key == "off" && channel > 0 && item.text == std::to_string(channel) + suffix)
+                {
+                    sendersOff_.insert({channel, kind});
+                    logInfo("sender_disabled", {{"channel", std::to_string(channel)}, {"sender", senderKindName(kind)}, {"client", "saved state"}});
+                }
+            }
+        }
+    }
+}
+
+void Engine::setSender(int channel, SenderKind kind, bool enabled, std::string const& client)
+{
+    std::lock_guard order{sendersFileMutex_};
+    std::string text = "{\"off\":[";
+    {
+        std::lock_guard lock{sendersMutex_};
+        bool const changed = enabled ? sendersOff_.erase({channel, kind}) != 0 : sendersOff_.insert({channel, kind}).second;
+        if (!changed)
+        {
+            return;
+        }
+        ++senderChanges_;
+        for (auto const& [index, off] : sendersOff_)
+        {
+            text += (text.back() == '[' ? "\"" : ",\"") + std::to_string(index) + " " + senderKindName(off) + "\"";
+        }
+    }
+    sendersChanged_.notify_all();
+    logInfo(enabled ? "sender_enabled" : "sender_disabled", {{"channel", std::to_string(channel)}, {"sender", senderKindName(kind)}, {"client", client}});
+    std::string error;
+    if (!writeFileDurably(config_.stateDir + "/senders.json", text + "]}\n", error))
+    {
+        logError("state_write_failed", {{"error", error}});
+    }
+}
+
+bool Engine::senderEnabled(int channel, SenderKind kind) const
+{
+    std::lock_guard lock{sendersMutex_};
+    return sendersOff_.count({channel, kind}) == 0;
+}
+
+std::uint64_t Engine::waitForSenders(std::uint64_t seen, std::chrono::milliseconds most)
+{
+    std::unique_lock lock{sendersMutex_};
+    sendersChanged_.wait_for(lock, most, [&] { return senderChanges_ != seen; });
+    return senderChanges_;
+}
+
 std::string Engine::exportConfigJson() const
 {
     std::lock_guard lock{mutex_};
@@ -3199,10 +3359,15 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
                 result.error = "settings must be an object of strings";
                 return result;
             }
+            std::map<std::string, std::string> imported;
             for (auto const& [key, value] : object.members)
             {
-                merged[key] = value.text;
-                state[key] = value.text;
+                imported[key] = value.text;
+            }
+            for (auto const& [key, value] : withOwnNames(std::move(imported)))
+            {
+                merged[key] = value;
+                state[key] = value;
             }
         }
         // A clip's id is also the name of its folder in the library.
@@ -3259,6 +3424,7 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
                 config_.channelList[i].idlePlaylist = loaded.config.channelList[i].idlePlaylist;
             }
         }
+        warnSameLabels();
         config_.tslScreen = loaded.config.tslScreen;
         config_.tslMap = loaded.config.tslMap;
         if (!saveSettings(result.error))
@@ -3359,12 +3525,19 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
                     playlist.aux = copy;
                 }
             }
-            catalog_.upsertPlaylist(playlist);
+            catalog_.change([&] { catalog_.upsertPlaylist(playlist); });
             ++catalogVersion_;
         }
         continueSerial();
         result.ok = true;
         return result;
+    }
+    catch (NotSavedError const& ex)
+    {
+        // What was stored before stays; the import can be sent again.
+        std::lock_guard lock{mutex_};
+        continueSerial();
+        throw NotSavedError(std::string("not everything was imported: ") + ex.what());
     }
     catch (ConfigError const& ex)
     {
@@ -3549,6 +3722,13 @@ void Engine::updateMetrics(std::chrono::steady_clock::time_point now)
     metrics_.set("write_bytes_per_second", {}, writeBps_);
     metrics_.set("info", {{"version", REPLAY_VERSION}, {"mxl_revision", REPLAY_MXL_REVISION}, {"backend", gpu_ ? "gpu" : "cpu"}}, 1);
     metrics_.set("timing_trusted", {}, health_.timingTrusted ? 1 : 0);
+    for (auto const& channel : config_.channelList)
+    {
+        for (auto const kind : kSenderKinds)
+        {
+            metrics_.set("sender_enabled", {{"channel", std::to_string(channel.index)}, {"sender", senderKindName(kind)}}, senderEnabled(channel.index, kind) ? 1 : 0);
+        }
+    }
     if (config_.nmosEnable && !config_.nmosRegistryAddress.empty())
     {
         metrics_.set("nmos_registered", {}, health_.nmosRegistered ? 1 : 0);
@@ -4046,7 +4226,12 @@ std::string Engine::statusJson() const
             << ",\"playlist_index\":" << channel.playlistIndex << ",\"play_on_tally\":" << (cfg.playOnTally ? "true" : "false")
             << ",\"tsl_lh\":" << channel.tslLh << ",\"tsl_rh\":" << channel.tslRh << ",\"tsl_text_tally\":" << channel.tslText
             << ",\"tally\":" << effectiveTally(channel.tslLh, channel.tslRh, channel.tslText) << ",\"tally_play_ns\":" << channel.tallyPlayNs
-            << ",\"idle_playlist\":" << jsonString(cfg.idlePlaylist) << ",\"idle\":" << (channel.idle ? "true" : "false");
+            << ",\"idle_playlist\":" << jsonString(cfg.idlePlaylist) << ",\"idle\":" << (channel.idle ? "true" : "false") << ",\"senders\":{";
+        for (auto const kind : kSenderKinds)
+        {
+            out << (kind == SenderKind::Video ? "\"" : ",\"") << senderKindName(kind) << "\":" << (senderEnabled(cfg.index, kind) ? "true" : "false");
+        }
+        out << '}';
         // Shotbox countdowns (SPECIFICATION.md §8.1): playing time to OUT and to the playlist's end at the speed set; null
         // without a clip, or when the speed never gets there.
         std::int64_t clipLeft = -1;

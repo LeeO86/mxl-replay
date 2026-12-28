@@ -136,7 +136,8 @@ std::vector<float> phaseVocoder(std::vector<float> const& in, std::size_t target
             float deviation = delta - expected;
             deviation -= 2.f * 3.1415926535f * std::round(deviation / (2.f * 3.1415926535f));
             float const trueFreq = 2.f * 3.1415926535f * static_cast<float>(bin) / static_cast<float>(kWindow) + deviation / static_cast<float>(analysisHop);
-            sumPhase[bin] += trueFreq * static_cast<float>(kHop);
+            // The first window keeps its own phases.
+            sumPhase[bin] = inPos == 0 ? phase : sumPhase[bin] + trueFreq * static_cast<float>(kHop);
             spec[bin] = std::polar(std::abs(spec[bin]), sumPhase[bin]);
             if (bin > 0 && bin < sumPhase.size() - 1)
             {
@@ -152,12 +153,11 @@ std::vector<float> phaseVocoder(std::vector<float> const& in, std::size_t target
         inPos += static_cast<std::size_t>(analysisHop);
         outPos += static_cast<std::size_t>(kHop);
     }
+    // Between two windows the sum is 0.5 to 1. At the first and last samples it goes to 0, but the samples do not
+    // (their phases changed): dividing by it there gave peaks of 90 times the input.
     for (std::size_t i = 0; i < out.size(); ++i)
     {
-        if (weight[i] > 1e-4f)
-        {
-            out[i] /= weight[i];
-        }
+        out[i] /= std::max(weight[i], 0.5f);
     }
     return out;
 }

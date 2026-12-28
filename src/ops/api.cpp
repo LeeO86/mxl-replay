@@ -420,7 +420,12 @@ std::string nmosJson(Engine& engine)
         out << (i > 0 ? "," : "") << "{\"channel\":" << channel.index << ",\"label\":\"" << jsonEscape(channel.label) << "\",\"video_sender\":\""
             << ids.videoSender(channel.index) << "\",\"video_flow\":\"" << ids.videoFlow(channel.index, cfg.format.token()) << "\",\"audio_sender\":\""
             << ids.audioSender(channel.index) << "\",\"audio_flow\":\"" << ids.audioFlow(channel.index) << "\",\"data_sender\":\""
-            << ids.dataSender(channel.index) << "\",\"data_flow\":\"" << ids.dataFlow(channel.index, cfg.format.token()) << "\"}";
+            << ids.dataSender(channel.index) << "\",\"data_flow\":\"" << ids.dataFlow(channel.index, cfg.format.token()) << '"';
+        for (auto const kind : kSenderKinds)
+        {
+            out << ",\"" << senderKindName(kind) << "_enabled\":" << (engine.senderEnabled(channel.index, kind) ? "true" : "false");
+        }
+        out << '}';
     }
     out << "],\"domain_id\":\"" << jsonEscape(cfg.outputDomainId) << "\"}";
     return out.str();
@@ -704,7 +709,9 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
     auto const period = framePeriodNs(engine.config().format.rateNum, engine.config().format.rateDen);
     if (path == "/livez")
     {
-        return json(200, "{\"status\":\"ok\"}");
+        // Not the registry, a camera, a client or the preview: only a media thread that stands still is a reason to restart.
+        auto const thread = engine.health().threads.stalled();
+        return thread.empty() ? json(200, "{\"status\":\"ok\"}") : json(503, "{\"status\":\"stalled\",\"thread\":\"" + jsonEscape(thread) + "\"}");
     }
     // The retained segments are indexed after HTTP starts; until then only /livez works.
     if (!engine.bufferReady())
@@ -875,8 +882,16 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         std::string problem;
         auto const name = queryValue(request.query, "name");
         auto const begun = std::chrono::steady_clock::now();
-        auto const id = !request.bodyPath.empty() ? engine.uploadFile(request.bodyPath, name, problem)
-                                                  : engine.upload(reinterpret_cast<std::uint8_t const*>(request.body.data()), request.body.size(), name, problem);
+        std::string id;
+        try
+        {
+            id = !request.bodyPath.empty() ? engine.uploadFile(request.bodyPath, name, problem)
+                                           : engine.upload(reinterpret_cast<std::uint8_t const*>(request.body.data()), request.body.size(), name, problem);
+        }
+        catch (NotSavedError const& ex)
+        {
+            return failed(507, ex.what());
+        }
         if (id.empty())
         {
             return problem.rfind(kUploadTooLarge, 0) == 0 ? failed(413, problem.substr(std::strlen(kUploadTooLarge))) : failed(400, problem);
@@ -1251,7 +1266,15 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
 
 HttpResponse handleApi(Engine& engine, HttpRequest const& request, std::string const& indexHtml)
 {
-    auto response = respond(engine, request, indexHtml);
+    HttpResponse response;
+    try
+    {
+        response = respond(engine, request, indexHtml);
+    }
+    catch (NotSavedError const& ex)
+    {
+        response = error(507, ex.what());
+    }
     // A command (cue, play, speed, angle, mode) starts the flows of its next grains now, not at the next grain.
     if (request.method != "GET" && engine.bufferReady())
     {

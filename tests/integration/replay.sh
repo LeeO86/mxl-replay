@@ -39,7 +39,7 @@ curl -sf "http://127.0.0.1:${REG_PORT}/" >/dev/null
 
 HOST_ADDRESS=$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1 || true)
 if [[ -z "$HOST_ADDRESS" ]]; then
-  HOST_ADDRESS=10.255.0.10
+  HOST_ADDRESS=192.0.2.12
 fi
 
 REPLAY_FORMAT=64x32p50 \

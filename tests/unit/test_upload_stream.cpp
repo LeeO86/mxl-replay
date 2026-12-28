@@ -141,7 +141,7 @@ std::unique_ptr<Engine> uploadEngine(std::filesystem::path const& dir)
 {
     auto const loaded = loadConfig({{"REPLAY_FORMAT", "16x8p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
                                        {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
-                                       {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
+                                       {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"NMOS_HOST_ADDRESS", "192.0.2.10"}, {"HOST_ID", "ci"}},
         {});
     auto engine = std::make_unique<Engine>(loaded.config, loaded.flat);
     engine->openBuffer();
@@ -387,9 +387,9 @@ TEST_CASE("the upload API takes a body file")
     // A body in memory (not through the server's body file) is logged as started here.
     CHECK(lines.find("\"event\":\"upload_started\",\"name\":\"from-file\",\"bytes\":\"16\",\"content_type\":\"\"") != std::string::npos);
     CHECK(lines.find("\"bytes\":\"16\",\"http_status\":\"400\"") != std::string::npos);
-    CHECK(loadConfig({{"REPLAY_UPLOAD_MAX_MB", "0"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}).config.uploadMaxMb == 0);
-    CHECK(loadConfig({{"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}).config.uploadMaxMb == 8192);
-    CHECK_THROWS_AS((void)loadConfig({{"REPLAY_UPLOAD_MAX_MB", "-1"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}), ConfigError);
+    CHECK(loadConfig({{"REPLAY_UPLOAD_MAX_MB", "0"}, {"NMOS_HOST_ADDRESS", "192.0.2.1"}}, {}).config.uploadMaxMb == 0);
+    CHECK(loadConfig({{"NMOS_HOST_ADDRESS", "192.0.2.1"}}, {}).config.uploadMaxMb == 8192);
+    CHECK_THROWS_AS((void)loadConfig({{"REPLAY_UPLOAD_MAX_MB", "-1"}, {"NMOS_HOST_ADDRESS", "192.0.2.1"}}, {}), ConfigError);
     engine.reset();
     std::filesystem::remove_all(dir);
 }

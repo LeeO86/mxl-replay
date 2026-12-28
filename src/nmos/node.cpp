@@ -149,6 +149,54 @@ void addTags(nmos::resource& resource, std::map<std::string, std::vector<std::st
         }
     }
 }
+// Passes the log on, and remembers which client sent the last IS-05 request for each sender: nmos-cpp gives the
+// address only with its log message "Received request" (level too_much_info), before it handles the request.
+class ClientGate : public slog::base_gate
+{
+public:
+    explicit ClientGate(slog::base_gate& inner)
+        : inner_(inner)
+    {
+    }
+    [[nodiscard]] bool pertinent(slog::severity level) const override { return level >= slog::severities::too_much_info || inner_.pertinent(level); }
+    void log(slog::log_message const& message) const override
+    {
+        auto const address = nmos::get_remote_address_stash(message.stream());
+        auto const uri = nmos::get_request_uri_stash(message.stream()).path();
+        auto const method = nmos::get_http_method_stash(message.stream());
+        if (!address.empty() && (method == web::http::methods::PATCH || method == web::http::methods::POST))
+        {
+            std::lock_guard lock{mutex_};
+            auto const path = su(uri);
+            auto const at = path.find("/senders/");
+            if (path.find("/bulk/") != std::string::npos)
+            {
+                clients_.clear();
+                clients_[""] = su(address);
+            }
+            else if (at != std::string::npos)
+            {
+                clients_[path.substr(at + 9, 36)] = su(address);
+            }
+        }
+        if (inner_.pertinent(message.level()))
+        {
+            inner_.log(message);
+        }
+    }
+    [[nodiscard]] std::string client(std::string const& sender) const
+    {
+        std::lock_guard lock{mutex_};
+        auto it = clients_.find(sender);
+        it = it == clients_.end() ? clients_.find("") : it;
+        return it == clients_.end() ? "unknown" : it->second;
+    }
+
+private:
+    slog::base_gate& inner_;
+    mutable std::mutex mutex_;
+    mutable std::map<std::string, std::string> clients_; // by sender id; "": a bulk request
+};
 // The saved route on IS-05 (/staged and /active) and in the receiver's IS-04 subscription.
 void restoreReceiver(nmos::resource& receiver, nmos::resource& connection, Route const& saved)
 {
@@ -202,7 +250,8 @@ void NmosNode::start()
             std::ostream errorLog(std::cerr.rdbuf());
             std::filebuf discarded;
             std::ostream accessLog(&discarded);
-            nmos::experimental::log_gate gate(errorLog, accessLog, logModel);
+            nmos::experimental::log_gate logGate(errorLog, accessLog, logModel);
+            ClientGate gate(logGate);
             nmos::node_model nodeModel;
             web::json::value settings = web::json::value::object();
             settings[U("http_port")] = impl_->config.nmosPort;
@@ -252,7 +301,7 @@ void NmosNode::start()
                         nmos::details::resolve_auto(params.at(0), U("mxl_flow_id"), [] { return web::json::value::null(); });
                     })
                     .on_set_transportfile([](nmos::resource const&, nmos::resource const&, web::json::value& transportFile) { transportFile = web::json::value::null(); })
-                    .on_connection_activated([this](nmos::resource const&, nmos::resource const& connection) {
+                    .on_connection_activated([this, &gate](nmos::resource const&, nmos::resource const& connection) {
                         auto const id = su(connection.id);
                         if (!connection.data.has_field(U("active")))
                         {
@@ -260,6 +309,17 @@ void NmosNode::start()
                         }
                         auto const& active = connection.data.at(U("active"));
                         bool const enable = active.has_field(U("master_enable")) && active.at(U("master_enable")).as_bool();
+                        for (auto const& channel : impl_->config.channelList)
+                        {
+                            for (auto const kind : kSenderKinds)
+                            {
+                                if (id == impl_->ids.sender(channel.index, kind))
+                                {
+                                    impl_->engine.setSender(channel.index, kind, enable, gate.client(id));
+                                    return;
+                                }
+                            }
+                        }
                         std::string domain;
                         std::string flow;
                         std::string sender;
@@ -370,17 +430,17 @@ void NmosNode::start()
                 }
                 // make_connection_mxl_sender leaves "auto" in /active. A Sender reports its real domain and
                 // flow from the start (BCP-007-03): controllers copy them into the receiver's PATCH.
-                // /staged and the IS-04 subscription say the same.
-                auto const activeSender = [this](nmos::resource& sender, nmos::resource& connection, std::string const& flowId) {
+                // /staged and the IS-04 subscription say the same. Only IS-05 (or its saved state) switches a sender off.
+                auto const activeSender = [this](nmos::resource& sender, nmos::resource& connection, std::string const& flowId, bool enabled) {
                     web::json::value leg = web::json::value::object();
                     leg[U("mxl_domain_id")] = web::json::value::string(us(impl_->config.outputDomainId));
                     leg[U("mxl_flow_id")] = web::json::value::string(us(flowId));
                     for (auto const* endpoint : {U("active"), U("staged")})
                     {
                         connection.data[endpoint][U("transport_params")] = web::json::value::array({leg});
-                        connection.data[endpoint][U("master_enable")] = web::json::value::boolean(true);
+                        connection.data[endpoint][U("master_enable")] = web::json::value::boolean(enabled);
                     }
-                    sender.data[U("subscription")][U("active")] = web::json::value::boolean(true);
+                    sender.data[U("subscription")][U("active")] = web::json::value::boolean(enabled);
                 };
                 for (auto const& channel : impl_->config.channelList)
                 {
@@ -399,7 +459,7 @@ void NmosNode::start()
                     tagGroup(sender, channel.label, "Video");
                     auto connection = nmos::make_connection_mxl_sender(us(impl_->ids.videoSender(channel.index)), us(impl_->config.outputDomainId),
                         us(impl_->ids.videoFlow(channel.index, impl_->config.format.token())));
-                    activeSender(sender, connection, impl_->ids.videoFlow(channel.index, impl_->config.format.token()));
+                    activeSender(sender, connection, impl_->ids.videoFlow(channel.index, impl_->config.format.token()), impl_->engine.senderEnabled(channel.index, SenderKind::Video));
                     nmos::insert_resource(nodeModel.node_resources, std::move(sender));
                     nmos::insert_resource(nodeModel.connection_resources, std::move(connection));
 
@@ -418,7 +478,7 @@ void NmosNode::start()
                     tagGroup(audioSender, channel.label, "Audio");
                     auto audioConnection = nmos::make_connection_mxl_sender(us(impl_->ids.audioSender(channel.index)), us(impl_->config.outputDomainId),
                         us(impl_->ids.audioFlow(channel.index)));
-                    activeSender(audioSender, audioConnection, impl_->ids.audioFlow(channel.index));
+                    activeSender(audioSender, audioConnection, impl_->ids.audioFlow(channel.index), impl_->engine.senderEnabled(channel.index, SenderKind::Audio));
                     nmos::insert_resource(nodeModel.node_resources, std::move(audioSender));
                     nmos::insert_resource(nodeModel.connection_resources, std::move(audioConnection));
 
@@ -439,7 +499,7 @@ void NmosNode::start()
                     tagGroup(dataSender, channel.label, "Data");
                     auto dataConnection = nmos::make_connection_mxl_sender(us(impl_->ids.dataSender(channel.index)), us(impl_->config.outputDomainId),
                         us(impl_->ids.dataFlow(channel.index, impl_->config.format.token())));
-                    activeSender(dataSender, dataConnection, impl_->ids.dataFlow(channel.index, impl_->config.format.token()));
+                    activeSender(dataSender, dataConnection, impl_->ids.dataFlow(channel.index, impl_->config.format.token()), impl_->engine.senderEnabled(channel.index, SenderKind::Data));
                     nmos::insert_resource(nodeModel.node_resources, std::move(dataSender));
                     nmos::insert_resource(nodeModel.connection_resources, std::move(dataConnection));
                 }

@@ -150,6 +150,8 @@ private:
     // One thread per camera phase: each records (encodes) its own grains, so cameras
     // no longer wait for each other.
     void readInput(int camera, int phase);
+    bool applySenders();
+    void watchSenders();
     Engine& engine_;
     std::atomic<bool> run_{false};
     std::atomic<bool> active_{false};
