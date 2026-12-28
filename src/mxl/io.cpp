@@ -317,10 +317,15 @@ bool MxlBridge::applySenders()
 void MxlBridge::watchSenders()
 {
     std::uint64_t seen = 0;
+    auto nextSave = std::chrono::steady_clock::now();
     while (run_.load())
     {
         bool const open = applySenders();
-        engine_.saveSenders();
+        if (auto const now = std::chrono::steady_clock::now(); now >= nextSave)
+        {
+            engine_.saveSenders();
+            nextSave = now + std::chrono::seconds(1);
+        }
         seen = engine_.waitForSenders(seen, std::chrono::milliseconds(open ? 200 : 1000));
     }
 }

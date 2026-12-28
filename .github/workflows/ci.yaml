@@ -114,6 +114,9 @@ jobs:
       - name: Integration (senders switched on and off by IS-05)
         run: python3 tests/integration/sender_enable.py build/mxl-replay build/mxl-replay-flow-probe
 
+      - name: Integration (a recording storage that hangs)
+        run: python3 tests/integration/storage_hang.py build/mxl-replay
+
       - name: Integration (state config.json)
         run: |
           chmod +x tests/integration/state_config.sh

@@ -21,7 +21,7 @@ Versions follow [Semantic Versioning](https://semver.org).
 - An output flow that could not be opened at the start is tried again every second.
 - `THIRD_PARTY_LICENSES.md`: the third-party software in the image with version, licence and source. The image has the licence texts in `/usr/share/doc/mxl-replay/`.
 - A release image is only built after all unit and integration tests passed on the tagged commit, and only when the registry says that this version does not exist yet.
-- A recording storage that hangs no longer stops the status, the metrics and `/livez` (free space is read by a thread of its own, once a second), and is no reason for a 503 of `/livez`.
+- A recording storage that hangs no longer stops the status, the metrics and `/livez` (free space and the UI's camera pictures and clip thumbnails are read by threads of their own), and is no reason for a 503 of `/livez`. These pictures answer 503 meanwhile. An upload, an export or a consolidate sent while the storage hangs still waits for it, and the web server with it.
 - Domain and flow ids are compared as UUIDs: capital letters no longer make them different.
 
 ### Fixed
