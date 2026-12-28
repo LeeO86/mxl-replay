@@ -27,7 +27,7 @@ namespace
 std::map<std::string, std::string> settings(std::map<std::string, std::string> extra = {})
 {
     std::map<std::string, std::string> env{{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "2"}, {"REPLAY_CHANNELS", "2"}, {"REPLAY_BUFFER_HOURS", "0.01"},
-        {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}};
+        {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"NMOS_HOST_ADDRESS", "192.0.2.10"}, {"HOST_ID", "ci"}};
     for (auto const& [key, value] : extra)
     {
         env[key] = value;
@@ -107,7 +107,7 @@ TEST_CASE("preview mode: jpeg by default, webrtc with the own or a shared MediaM
     CHECK(shared.webrtc);
     CHECK_FALSE(shared.ownMediamtx);
     CHECK(shared.publishUrl == "rtsp://mediamtx.mxl:8554/example/replay-1/mosaic");
-    CHECK(previewWhepUrl(sharedConfig) == "http://10.4.4.4:8689/example/replay-1/mosaic/whep");
+    CHECK(previewWhepUrl(sharedConfig) == "http://192.0.2.10:8689/example/replay-1/mosaic/whep");
     auto const publicUrls = configOf({{"PREVIEW_WHEP_URL", "https://whep.example/"}, {"PREVIEW_HLS_URL", "https://hls.example"}});
     CHECK(previewWhepUrl(publicUrls) == "https://whep.example/mxl-replay/mosaic/whep");
     CHECK(previewHlsUrl(publicUrls) == "https://hls.example/mxl-replay/mosaic/index.m3u8");
@@ -131,7 +131,7 @@ TEST_CASE("preview mode: jpeg by default, webrtc with the own or a shared MediaM
     CHECK(yml.find("webrtcAddress: :8689\n") != std::string::npos);
     CHECK(yml.find("hlsAddress: :8688\n") != std::string::npos);
     CHECK(yml.find("webrtcLocalUDPAddress: :8489\n") != std::string::npos);
-    CHECK(yml.find("webrtcAdditionalHosts: [\"10.4.4.4\"]\n") != std::string::npos);
+    CHECK(yml.find("webrtcAdditionalHosts: [\"192.0.2.10\"]\n") != std::string::npos);
     CHECK(yml.find("api: false\n") != std::string::npos);
 }
 
@@ -202,7 +202,7 @@ TEST_CASE("the tile map: channels above cameras, even edges, within 1920x1080")
     CHECK(map.get("height")->text == "630");
     CHECK(map.get("fps")->text == "25");
     CHECK(map.get("path")->text == "mxl-replay/mosaic");
-    CHECK(map.get("whep")->text == "http://10.4.4.4:8689/mxl-replay/mosaic/whep");
+    CHECK(map.get("whep")->text == "http://192.0.2.10:8689/mxl-replay/mosaic/whep");
     REQUIRE(map.get("tiles")->items.size() == 4);
     CHECK(map.get("tiles")->items[3].get("id")->text == "cam2");
     CHECK(map.get("tiles")->items[3].get("y")->text == "360");

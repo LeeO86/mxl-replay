@@ -53,7 +53,7 @@ std::map<std::string, std::string> houseEnv(std::filesystem::path const& dir, st
         {"REPLAY_BUFFER_HOURS", "0.01"},
         {"REPLAY_STORAGE_DIR", dir.string()},
         {"REPLAY_STATE_DIR", (dir / "state").string()},
-        {"NMOS_HOST_ADDRESS", "10.1.2.3"},
+        {"NMOS_HOST_ADDRESS", "192.0.2.11"},
         {"REPLAY_ALLOW_CPU_INTERP", "true"},
         {"REPLAY_STORAGE_MIN_MBPS", "0"},
         {"HOST_ID", "test-host"},
@@ -304,7 +304,7 @@ TEST_CASE("a progressive house writes no second ANC grain")
     std::filesystem::remove_all(dir);
     std::map<std::string, std::string> env{
         {"REPLAY_FORMAT", "64x32p50"},         {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
-        {"REPLAY_STORAGE_DIR", dir.string()},  {"REPLAY_STATE_DIR", (dir / "state").string()}, {"NMOS_HOST_ADDRESS", "10.1.2.3"},
+        {"REPLAY_STORAGE_DIR", dir.string()},  {"REPLAY_STATE_DIR", (dir / "state").string()}, {"NMOS_HOST_ADDRESS", "192.0.2.11"},
         {"REPLAY_STORAGE_MIN_MBPS", "0"},      {"HOST_ID", "test-host"},
     };
     {

@@ -89,7 +89,7 @@ struct Bench
         std::filesystem::remove_all(dir);
         std::map<std::string, std::string> env{{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", std::to_string(channels)},
             {"REPLAY_BUFFER_HOURS", "0.01"}, {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
-            {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"REPLAY_PROTECT_MAX_PCT", "90"}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"},
+            {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"REPLAY_PROTECT_MAX_PCT", "90"}, {"NMOS_HOST_ADDRESS", "192.0.2.10"}, {"HOST_ID", "ci"},
             {"TSL_ENABLE", "true"}};
         for (auto const& [key, value] : extra)
         {
@@ -279,7 +279,7 @@ TEST_CASE("tally colour is text, else RH, else LH; display index maps to channel
 
 TEST_CASE("tsl settings and play on tally")
 {
-    auto const defaults = loadConfig({{"NMOS_HOST_ADDRESS", "10.1.2.3"}}, {}).config;
+    auto const defaults = loadConfig({{"NMOS_HOST_ADDRESS", "192.0.2.11"}}, {}).config;
     CHECK(defaults.tslEnable == false);
     CHECK(defaults.tslUdpPort == 8914);
     CHECK(defaults.tslTcpPort == 8915);
@@ -288,7 +288,7 @@ TEST_CASE("tsl settings and play on tally")
     CHECK(defaults.channelList[0].playOnTally);
     CHECK(defaults.channelList[1].playOnTally);
 
-    auto const set = loadConfig({{"NMOS_HOST_ADDRESS", "10.1.2.3"}, {"TSL_ENABLE", "true"}, {"TSL_SCREEN", "0"}, {"TSL_MAP", "0:2,7:1"},
+    auto const set = loadConfig({{"NMOS_HOST_ADDRESS", "192.0.2.11"}, {"TSL_ENABLE", "true"}, {"TSL_SCREEN", "0"}, {"TSL_MAP", "0:2,7:1"},
                                     {"TSL_UDP_PORT", "9914"}, {"TSL_TCP_PORT", "9915"}, {"CH2_PLAY_ON_TALLY", "false"}},
         {})
                          .config;
@@ -303,12 +303,12 @@ TEST_CASE("tsl settings and play on tally")
     // Two channels by default: a map to channel 3 is invalid.
     for (auto const& map : {"0:3", "0:0", "-1:1", "a:1", "0-1", "0:1,,1:2"})
     {
-        CHECK_THROWS_AS((void)loadConfig({{"NMOS_HOST_ADDRESS", "10.1.2.3"}, {"TSL_MAP", map}}, {}), ConfigError);
+        CHECK_THROWS_AS((void)loadConfig({{"NMOS_HOST_ADDRESS", "192.0.2.11"}, {"TSL_MAP", map}}, {}), ConfigError);
     }
-    CHECK_THROWS_AS((void)loadConfig({{"NMOS_HOST_ADDRESS", "10.1.2.3"}, {"TSL_SCREEN", "-2"}}, {}), ConfigError);
-    CHECK_THROWS_AS((void)loadConfig({{"NMOS_HOST_ADDRESS", "10.1.2.3"}, {"TSL_UDP_PORT", "0"}}, {}), ConfigError);
-    CHECK_THROWS_AS((void)loadConfig({{"NMOS_HOST_ADDRESS", "10.1.2.3"}, {"TSL_ENABLE", "maybe"}}, {}), ConfigError);
-    CHECK_THROWS_AS((void)loadConfig({{"NMOS_HOST_ADDRESS", "10.1.2.3"}, {"CH1_PLAY_ON_TALLY", "maybe"}}, {}), ConfigError);
+    CHECK_THROWS_AS((void)loadConfig({{"NMOS_HOST_ADDRESS", "192.0.2.11"}, {"TSL_SCREEN", "-2"}}, {}), ConfigError);
+    CHECK_THROWS_AS((void)loadConfig({{"NMOS_HOST_ADDRESS", "192.0.2.11"}, {"TSL_UDP_PORT", "0"}}, {}), ConfigError);
+    CHECK_THROWS_AS((void)loadConfig({{"NMOS_HOST_ADDRESS", "192.0.2.11"}, {"TSL_ENABLE", "maybe"}}, {}), ConfigError);
+    CHECK_THROWS_AS((void)loadConfig({{"NMOS_HOST_ADDRESS", "192.0.2.11"}, {"CH1_PLAY_ON_TALLY", "maybe"}}, {}), ConfigError);
 }
 
 TEST_CASE("a rising red plays a Cued or a Paused channel, once")

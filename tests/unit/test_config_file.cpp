@@ -39,7 +39,7 @@ std::map<std::string, std::string> baseEnv(std::filesystem::path const& dir)
 {
     return {{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
         {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()}, {"REPLAY_STORAGE_MIN_MBPS", "0"},
-        {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}};
+        {"NMOS_HOST_ADDRESS", "192.0.2.10"}, {"HOST_ID", "ci"}};
 }
 
 std::string const kTags = R"({"urn:x-example:function":["replay"],"urn:x-example:area":["studio \"1\""]})";
@@ -77,11 +77,11 @@ TEST_CASE("config.json round trip keeps quotes, backslashes, unicode and JSON in
 
 TEST_CASE("NMOS_TAGS is read by the JSON parser, escapes included")
 {
-    auto const loaded = loadConfig({{"NMOS_TAGS", R"({"urn:x-example:area":["studio \"1\"","caf\u00e9"]})"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {});
+    auto const loaded = loadConfig({{"NMOS_TAGS", R"({"urn:x-example:area":["studio \"1\"","caf\u00e9"]})"}, {"NMOS_HOST_ADDRESS", "192.0.2.1"}}, {});
     CHECK(loaded.config.nmosTags.at("urn:x-example:area") == std::vector<std::string>{"studio \"1\"", "café"});
-    CHECK(loadConfig({{"NMOS_TAGS", "{}"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}).config.nmosTags.empty());
-    CHECK_THROWS_AS((void)loadConfig({{"NMOS_TAGS", R"({"a":"b"})"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}), ConfigError);
-    CHECK_THROWS_AS((void)loadConfig({{"NMOS_TAGS", R"({"a":[1]})"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}), ConfigError);
+    CHECK(loadConfig({{"NMOS_TAGS", "{}"}, {"NMOS_HOST_ADDRESS", "192.0.2.1"}}, {}).config.nmosTags.empty());
+    CHECK_THROWS_AS((void)loadConfig({{"NMOS_TAGS", R"({"a":"b"})"}, {"NMOS_HOST_ADDRESS", "192.0.2.1"}}, {}), ConfigError);
+    CHECK_THROWS_AS((void)loadConfig({{"NMOS_TAGS", R"({"a":[1]})"}, {"NMOS_HOST_ADDRESS", "192.0.2.1"}}, {}), ConfigError);
 }
 
 TEST_CASE("a settings save with NMOS_TAGS in env starts again")
