@@ -30,7 +30,7 @@ How mxl-replay meets the contract for MXL media functions. Status: met, gap, or 
 | MXL-9 | gap | `MXL_HISTORY_DURATION` works. SHOULD: the default is 2 s, not 200 ms. |
 | MXL-10 | met | README "What an instance writes and needs". |
 | MXL-11 | met | One commit per frame, the hint is the same number (960 at 50p; 1601 at 29.97, where commits are 1601 and 1602). `src/mxl/io.cpp`. |
-| MXL-12 | met | `tests/integration/inputs.py`: the source is stopped, removed, replaced or moved in 19 ways; new picture and new sound within 3 s. A live channel keeps the last picture while the camera is away (silent); the status and `recording_stopped` say that nothing is recorded. Copied flow files that nobody writes are opened again every 2 s. |
+| MXL-12 | met | `tests/integration/inputs.py`: the source is stopped, removed, replaced or moved in 19 ways; new picture and new sound within 3 s. A live channel keeps the last picture while the camera is away (silent; the same test checks both); the status and `recording_stopped` say that nothing is recorded. Copied flow files that nobody writes are opened again every 2 s. |
 | MXL-13 | met | `record_dropped_total`, `record_invalid_total`, `record_audio_missing_total` per camera, `input_missing_samples_total` per input. |
 | MXL-14 | gap | SHOULD: the readers wait for each grain, there is no setting for a read delay. `REPLAY_LIVE_DELAY_FRAMES` delays the live output. |
 | MXL-15 | met | Commit in `docker/Dockerfile` and `.github/workflows/ci.yaml`. |
@@ -99,7 +99,7 @@ How mxl-replay meets the contract for MXL media functions. Status: met, gap, or 
 | STA-8 | met | `REPLAY_STORAGE_DIR`; clips refer to camera and time. |
 | STA-9 | gap | The start goes on, but clips whose recording is missing are not reported. |
 | STA-10 | met | `<REPLAY_STORAGE_DIR>/incoming`, emptied at start (specification §7). |
-| STA-11 | met | Full state volume (by hand): recording goes on, `routes.json` and the catalog stay good, the log says `catalog_write_failed` or `state_write_failed`. A clip made then is answered with 201 although it is lost. Full buffer disk: `storage_write_failing`. |
+| STA-11 | met | Full state volume (by hand): recording goes on, `routes.json` and the catalog stay good, the log says `catalog_write_failed` or `state_write_failed`. A clip or playlist change that cannot be saved is answered with 507 and changes nothing (`tests/unit/test_replay.cpp` "a change that cannot be saved is answered with 507 and leaves everything as it was"). Full buffer disk: `storage_write_failing`. |
 | STA-12 | met | Only an idle playlist plays at start, when it is set. |
 | STA-13 | not applicable | There are no secrets. |
 | EXP-1 | gap | Settings, clips and playlists. The active connections (`routes.json`) and the audio items are not in it. |

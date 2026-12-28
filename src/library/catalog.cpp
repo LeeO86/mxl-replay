@@ -23,12 +23,20 @@ void exec(sqlite3* db, char const* sql)
     }
 }
 
+[[noreturn]] void notSaved(std::string const& reason)
+{
+    logError("catalog_write_failed", {{"error", reason}});
+    throw NotSavedError("the change could not be saved in the state directory: " + reason);
+}
+
 // Runs a statement that changes the catalog. A full disk must not go unseen: the change is lost.
 void write(sqlite3_stmt* stmt)
 {
     if (sqlite3_step(stmt) != SQLITE_DONE)
     {
-        logError("catalog_write_failed", {{"error", sqlite3_errmsg(sqlite3_db_handle(stmt))}});
+        std::string const reason = sqlite3_errmsg(sqlite3_db_handle(stmt));
+        sqlite3_finalize(stmt);
+        notSaved(reason);
     }
 }
 } // namespace
@@ -93,6 +101,25 @@ void Catalog::close()
     {
         sqlite3_close(db_);
         db_ = nullptr;
+    }
+}
+
+void Catalog::change(std::function<void()> const& work)
+{
+    exec(db_, "BEGIN;");
+    try
+    {
+        work();
+        if (sqlite3_exec(db_, "COMMIT;", nullptr, nullptr, nullptr) != SQLITE_OK)
+        {
+            notSaved(sqlite3_errmsg(db_));
+        }
+    }
+    catch (...)
+    {
+        // Some errors (a full disk) already ended the transaction: this then does nothing.
+        sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
+        throw;
     }
 }
 

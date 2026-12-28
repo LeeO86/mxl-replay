@@ -2209,7 +2209,7 @@ std::string Engine::createClip(int channel, std::string const& name, bool allAng
         return {};
     }
     auto const group = "group-" + std::to_string(clipSerial_);
-    std::string first;
+    std::vector<ClipRef> clips;
     int const from = allAngles ? 1 : runtime.scheduler.camera;
     int const to = allAngles ? static_cast<int>(cameras_.size()) : runtime.scheduler.camera;
     for (int camera = from; camera <= to; ++camera)
@@ -2243,18 +2243,24 @@ std::string Engine::createClip(int channel, std::string const& name, bool allAng
         clip.tags = tags;
         clip.end = EndAction::Freeze;
         clip.groupId = allAngles ? group : "";
-        catalog_.upsertClip(clip);
-        ++catalogVersion_;
-        if (auto* ring = ringOf(camera))
+        clips.push_back(clip);
+    }
+    // All angles or none: throws when they cannot be saved.
+    catalog_.change([&] {
+        for (auto const& clip : clips)
+        {
+            catalog_.upsertClip(clip);
+        }
+    });
+    ++catalogVersion_;
+    for (auto const& clip : clips)
+    {
+        if (auto* ring = ringOf(clip.camera))
         {
             ring->protect(clip.inNs, clip.outNs);
         }
-        if (first.empty())
-        {
-            first = clip.id;
-        }
     }
-    return first;
+    return clips.front().id;
 }
 
 ClipEdit Engine::updateClip(ClipRef clip, bool force)
@@ -2473,7 +2479,7 @@ std::string Engine::createPlaylist(std::string const& name, std::vector<Playlist
     playlist.entries = entries;
     playlist.loop = loop;
     playlist.aux = aux;
-    catalog_.upsertPlaylist(playlist);
+    catalog_.change([&] { catalog_.upsertPlaylist(playlist); });
     ++catalogVersion_;
     return playlist.id;
 }
@@ -2490,7 +2496,7 @@ bool Engine::updatePlaylist(Catalog::Playlist const& playlist)
     {
         stored.name = stored.id;
     }
-    catalog_.upsertPlaylist(stored);
+    catalog_.change([&] { catalog_.upsertPlaylist(stored); });
     ++catalogVersion_;
     // A channel playing the playlist stays on its entry: the same clip nearest its old place,
     // else the same place (or the last entry).
@@ -2526,7 +2532,7 @@ bool Engine::deletePlaylist(std::string const& id)
     {
         return false;
     }
-    catalog_.deletePlaylist(id);
+    catalog_.change([&] { catalog_.deletePlaylist(id); });
     ++catalogVersion_;
     // A channel whose idle playlist it was has none any more.
     bool changed = false;
@@ -2700,7 +2706,15 @@ std::string Engine::storeUpload(UploadSource const& source, std::string const& n
         item.samples = static_cast<std::int64_t>(result.audioSamples);
         item.createdNs = taiNowNs();
         std::lock_guard lock{mutex_};
-        catalog_.upsertAudioItem(item);
+        try
+        {
+            catalog_.upsertAudioItem(item);
+        }
+        catch (NotSavedError const&)
+        {
+            std::filesystem::remove(audioPath, ec);
+            throw;
+        }
         ++catalogVersion_;
         error.clear();
         return audioId;
@@ -2728,7 +2742,16 @@ std::string Engine::storeUpload(UploadSource const& source, std::string const& n
     clip.audio = "mute";
     clip.library = true;
     clip.end = EndAction::Freeze;
-    catalog_.upsertClip(clip);
+    try
+    {
+        catalog_.upsertClip(clip);
+    }
+    catch (NotSavedError const&)
+    {
+        library_->unprotect(clip.inNs, clip.outNs);
+        library_->discardFrom(origin);
+        throw;
+    }
     ++catalogVersion_;
     return clip.id;
 }
@@ -2776,16 +2799,18 @@ bool Engine::deleteAudioItem(std::string const& id)
     {
         return false;
     }
-    catalog_.deleteAudioItem(id);
-    // The playlists that used it lose their aux track.
-    for (auto playlist : catalog_.playlists())
-    {
-        if (playlist.aux.source == id)
+    catalog_.change([&] {
+        catalog_.deleteAudioItem(id);
+        // The playlists that used it lose their aux track.
+        for (auto playlist : catalog_.playlists())
         {
-            playlist.aux.source.clear();
-            catalog_.upsertPlaylist(playlist);
+            if (playlist.aux.source == id)
+            {
+                playlist.aux.source.clear();
+                catalog_.upsertPlaylist(playlist);
+            }
         }
-    }
+    });
     ++catalogVersion_;
     std::error_code ec;
     std::filesystem::remove(audioItemPath(id), ec);
@@ -2815,7 +2840,8 @@ std::string Engine::exportClip(std::string const& id, std::string& error)
     }
     // Reads, decoding and file writes run without the engine lock (the ring has its own).
     auto const dir = libraryDir_ + "/" + id;
-    std::filesystem::create_directories(dir);
+    std::error_code ec; // a full disk shows at the first file
+    std::filesystem::create_directories(dir, ec);
     std::vector<float> audio;
     int index = 0;
     for (std::uint64_t tai = clip.inNs; tai <= clip.outNs; tai += period)
@@ -2829,12 +2855,20 @@ std::string Engine::exportClip(std::string const& id, std::string& error)
         auto const jpeg = encodeJpeg422(frame, config_.jpegQuality);
         std::ofstream out(dir + "/frame_" + std::to_string(index) + ".jpg", std::ios::binary);
         out.write(reinterpret_cast<char const*>(jpeg.data()), static_cast<std::streamsize>(jpeg.size()));
+        if (!out.flush())
+        {
+            throw NotSavedError("the clip's files could not be written in " + dir);
+        }
         audio.insert(audio.end(), stored->audio.begin(), stored->audio.end());
         ++index;
     }
     auto const wav = writeWav(audio, 2, 48000);
     std::ofstream wavOut(dir + "/audio.wav", std::ios::binary);
     wavOut.write(reinterpret_cast<char const*>(wav.data()), static_cast<std::streamsize>(wav.size()));
+    if (!wavOut.flush())
+    {
+        throw NotSavedError("the clip's files could not be written in " + dir);
+    }
     return dir;
 }
 
@@ -3371,12 +3405,19 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
                     playlist.aux = copy;
                 }
             }
-            catalog_.upsertPlaylist(playlist);
+            catalog_.change([&] { catalog_.upsertPlaylist(playlist); });
             ++catalogVersion_;
         }
         continueSerial();
         result.ok = true;
         return result;
+    }
+    catch (NotSavedError const& ex)
+    {
+        // What was stored before stays; the import can be sent again.
+        std::lock_guard lock{mutex_};
+        continueSerial();
+        throw NotSavedError(std::string("not everything was imported: ") + ex.what());
     }
     catch (ConfigError const& ex)
     {

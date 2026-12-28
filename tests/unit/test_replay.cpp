@@ -434,6 +434,37 @@ TEST_CASE("time stretch length and mute fade")
     CHECK(fade.back() < 0.01f);
 }
 
+TEST_CASE("a stretched tone keeps its level")
+{
+    // One 50p grain of a tone at a quarter of full scale. It came out with peaks of 90 times that.
+    for (double const hz : {50.0, 1000.0, 5000.0})
+    {
+        for (double const speed : {0.33, 0.5, 0.75})
+        {
+            CAPTURE(hz);
+            CAPTURE(speed);
+            std::vector<float> tone(960);
+            for (std::size_t i = 0; i < tone.size(); ++i)
+            {
+                tone[i] = 0.25f * static_cast<float>(std::sin(2 * 3.14159265358979 * hz * static_cast<double>(i) / 48000.0));
+            }
+            auto out = timeStretch(tone, 1, speed).samples;
+            out.resize(960);
+            double energy = 0;
+            float peak = 0;
+            for (float const sample : out)
+            {
+                energy += sample * sample;
+                peak = std::max(peak, std::fabs(sample));
+            }
+            double const level = std::sqrt(2 * energy / 960); // of a sine: its amplitude
+            CHECK(peak < 0.4f);
+            CHECK(level > 0.17);
+            CHECK(level < 0.3);
+        }
+    }
+}
+
 TEST_CASE("jpeg straight from and to v210 gives the bytes of the 16-bit path")
 {
     for (int const width : {64, 1920})
@@ -578,7 +609,7 @@ TEST_CASE("config env overrides the file and unknown env keys are ignored")
 
 TEST_CASE("default channel labels are LSM A, LSM B, LSM C …")
 {
-    auto const config = loadConfig({{"REPLAY_CHANNELS", "8"}, {"CH4_LABEL", "EVS"}, {"NMOS_HOST_ADDRESS", "10.1.2.3"}}, {}).config;
+    auto const config = loadConfig({{"REPLAY_CHANNELS", "8"}, {"CH4_LABEL", "EVS"}, {"NMOS_HOST_ADDRESS", "192.0.2.11"}}, {}).config;
     std::vector<std::string> labels;
     for (auto const& channel : config.channelList)
     {
@@ -719,7 +750,7 @@ TEST_CASE("engine records two angles, plays at half speed and creates a clip")
         {"REPLAY_BUFFER_HOURS", "0.01"},
         {"REPLAY_STORAGE_DIR", dir.string()},
         {"REPLAY_STATE_DIR", (dir / "state").string()},
-        {"NMOS_HOST_ADDRESS", "10.1.2.3"},
+        {"NMOS_HOST_ADDRESS", "192.0.2.11"},
         {"REPLAY_ALLOW_CPU_INTERP", "true"},
         {"REPLAY_STORAGE_MIN_MBPS", "0"},
         {"REPLAY_PROTECT_MAX_PCT", "90"},
@@ -794,7 +825,7 @@ TEST_CASE("engine answers livez while the buffer is indexed and removes unused c
     auto const loaded = loadConfig(
         {{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
             {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()}, {"REPLAY_STORAGE_MIN_MBPS", "0"},
-            {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
+            {"NMOS_HOST_ADDRESS", "192.0.2.10"}, {"HOST_ID", "ci"}},
         {});
     Engine engine(loaded.config, loaded.flat);
     // Camera 7 is not configured and no clip uses it.
@@ -826,7 +857,7 @@ TEST_CASE("a live channel is silent while its camera records nothing")
     auto const loaded = loadConfig(
         {{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
             {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()}, {"REPLAY_STORAGE_MIN_MBPS", "0"},
-            {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
+            {"NMOS_HOST_ADDRESS", "192.0.2.10"}, {"HOST_ID", "ci"}},
         {});
     Engine engine(loaded.config, loaded.flat);
     engine.openBuffer();
@@ -874,7 +905,7 @@ TEST_CASE("engine plays camera audio and an upload made after recording")
     auto const loaded = loadConfig(
         {{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
             {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()}, {"REPLAY_STORAGE_MIN_MBPS", "0"},
-            {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
+            {"NMOS_HOST_ADDRESS", "192.0.2.10"}, {"HOST_ID", "ci"}},
         {});
     Engine engine(loaded.config, loaded.flat);
     engine.openBuffer();
@@ -939,7 +970,7 @@ TEST_CASE("pause, a clip's end and black fade the audio out to silence, play and
     auto const loaded = loadConfig(
         {{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
             {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()}, {"REPLAY_STORAGE_MIN_MBPS", "0"},
-            {"REPLAY_PROTECT_MAX_PCT", "90"}, {"CH1_MOTION", "repeat"}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
+            {"REPLAY_PROTECT_MAX_PCT", "90"}, {"CH1_MOTION", "repeat"}, {"NMOS_HOST_ADDRESS", "192.0.2.10"}, {"HOST_ID", "ci"}},
         {});
     Engine engine(loaded.config, loaded.flat);
     engine.openBuffer();
@@ -1040,7 +1071,7 @@ TEST_CASE("a pause fades out over the audio that follows the last grain, not ove
     auto const loaded = loadConfig(
         {{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
             {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()}, {"REPLAY_STORAGE_MIN_MBPS", "0"},
-            {"CH1_MOTION", "repeat"}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
+            {"CH1_MOTION", "repeat"}, {"NMOS_HOST_ADDRESS", "192.0.2.10"}, {"HOST_ID", "ci"}},
         {});
     Engine engine(loaded.config, loaded.flat);
     engine.openBuffer();
@@ -1075,7 +1106,7 @@ TEST_CASE("clip ids continue after a restart")
     auto const loaded = loadConfig(
         {{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
             {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()}, {"REPLAY_STORAGE_MIN_MBPS", "0"},
-            {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
+            {"NMOS_HOST_ADDRESS", "192.0.2.10"}, {"HOST_ID", "ci"}},
         {});
     Frame10 still;
     still.allocate(64, 32);
@@ -1106,7 +1137,7 @@ TEST_CASE("readyz waits for the first registration, a registry lost later keeps 
     auto const loaded = loadConfig(
         {{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
             {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()}, {"REPLAY_STORAGE_MIN_MBPS", "0"},
-            {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}, {"NMOS_REGISTRY_ADDRESS", "127.0.0.1"}},
+            {"NMOS_HOST_ADDRESS", "192.0.2.10"}, {"HOST_ID", "ci"}, {"NMOS_REGISTRY_ADDRESS", "127.0.0.1"}},
         {});
     Engine engine(loaded.config, loaded.flat);
     engine.openBuffer();
@@ -1171,7 +1202,7 @@ TEST_CASE("last-frame age and write rate follow the recorder, and the rate drops
     auto const dir = freshDir("mxl-replay-stall");
     std::map<std::string, std::string> env{{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "2"}, {"REPLAY_CHANNELS", "1"},
         {"REPLAY_BUFFER_HOURS", "0.01"}, {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
-        {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"NMOS_HOST_ADDRESS", "10.1.2.3"}, {"HOST_ID", "test-host"}};
+        {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"NMOS_HOST_ADDRESS", "192.0.2.11"}, {"HOST_ID", "test-host"}};
     Engine engine(loadConfig(env, {}).config);
     engine.openBuffer();
     auto const value = [&](std::string const& series) {
@@ -1203,11 +1234,11 @@ TEST_CASE("last-frame age and write rate follow the recorder, and the rate drops
 
 TEST_CASE("platform settings keep aliases and reject bad values")
 {
-    std::map<std::string, std::string> env{{"NMOS_HOST_ADDRESS", "10.8.0.4"}, {"NMOS_REGISTRY_PORT", "4000"}, {"HOST_ID", "pod"}};
+    std::map<std::string, std::string> env{{"NMOS_HOST_ADDRESS", "192.0.2.4"}, {"NMOS_REGISTRY_PORT", "4000"}, {"HOST_ID", "pod"}};
     auto const loaded = loadConfig(env, {});
     CHECK(loaded.config.nmosQueryAddress == "");
     CHECK(loaded.config.nmosQueryPort == 4001);
-    CHECK(loaded.config.nmosHostAddress == "10.8.0.4");
+    CHECK(loaded.config.nmosHostAddress == "192.0.2.4");
     CHECK(loaded.config.nmosDnsSd == false);
     CHECK(loaded.config.stateDir == "/config");
     CHECK(loaded.config.cleanupOnExit == false);
@@ -1219,33 +1250,33 @@ TEST_CASE("platform settings keep aliases and reject bad values")
     CHECK(loaded.config.outputDomainId == makeNmosIds(loaded.config.nmosSeed).domain);
 
     env["NMOS_LABEL"] = "Sport Replay";
-    env["NMOS_QUERY_ADDRESS"] = "10.0.0.5";
+    env["NMOS_QUERY_ADDRESS"] = "192.0.2.5";
     env["NMOS_QUERY_PORT"] = "4008";
     env["NMOS_TAGS"] = "{\"urn:x-example:production\":[\"example\"],\"urn:x-example:function\":[\"replay\"]}";
     auto const tagged = loadConfig(env, {});
     CHECK(nodeLabel(tagged.config) == "Sport Replay");
     CHECK(deviceLabel(tagged.config) == "Sport Replay");
-    CHECK(tagged.config.nmosQueryAddress == "10.0.0.5");
+    CHECK(tagged.config.nmosQueryAddress == "192.0.2.5");
     CHECK(tagged.config.nmosQueryPort == 4008);
     CHECK(tagged.config.nmosTags.at("urn:x-example:production").at(0) == "example");
 
-    std::map<std::string, std::string> alias{{"HOST_ID", "10.9.9.9"}};
-    CHECK(loadConfig(alias, {}).config.nmosHostAddress == "10.9.9.9");
-    alias["NMOS_HOST_ADDRESS"] = "10.9.9.8";
-    CHECK(loadConfig(alias, {}).config.nmosHostAddress == "10.9.9.8");
+    std::map<std::string, std::string> alias{{"HOST_ID", "192.0.2.9"}};
+    CHECK(loadConfig(alias, {}).config.nmosHostAddress == "192.0.2.9");
+    alias["NMOS_HOST_ADDRESS"] = "192.0.2.8";
+    CHECK(loadConfig(alias, {}).config.nmosHostAddress == "192.0.2.8");
 
-    std::map<std::string, std::string> state{{"REPLAY_INPUTS", "2"}, {"NMOS_HOST_ADDRESS", "10.1.1.1"}};
+    std::map<std::string, std::string> state{{"REPLAY_INPUTS", "2"}, {"NMOS_HOST_ADDRESS", "192.0.2.7"}};
     std::map<std::string, std::string> file{{"REPLAY_INPUTS", "3"}};
-    std::map<std::string, std::string> over{{"REPLAY_INPUTS", "4"}, {"NMOS_HOST_ADDRESS", "10.1.1.1"}};
+    std::map<std::string, std::string> over{{"REPLAY_INPUTS", "4"}, {"NMOS_HOST_ADDRESS", "192.0.2.7"}};
     CHECK(loadConfig(over, file, state).config.inputs == 4);
     CHECK(loadConfig({}, file, state).config.inputs == 3);
 
     CHECK_THROWS_AS(loadConfig({{"NMOS_HOST_ADDRESS", "replay.local"}}, {}), ConfigError);
     CHECK_THROWS_AS(loadConfig({{"NMOS_HOST_ADDRESS", "127.0.0.1"}}, {}), ConfigError);
-    CHECK_THROWS_AS(loadConfig({{"NMOS_TAGS", "[]"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}), ConfigError);
-    CHECK_THROWS_AS(loadConfig({{"WEB_PORT", "nope"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}), ConfigError);
-    CHECK(loadConfig({{"REPLAY_INPUT_STALL_S", "0.5"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}).config.inputStallS == 0.5);
-    CHECK_THROWS_AS(loadConfig({{"REPLAY_INPUT_STALL_S", "0"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}), ConfigError);
+    CHECK_THROWS_AS(loadConfig({{"NMOS_TAGS", "[]"}, {"NMOS_HOST_ADDRESS", "192.0.2.1"}}, {}), ConfigError);
+    CHECK_THROWS_AS(loadConfig({{"WEB_PORT", "nope"}, {"NMOS_HOST_ADDRESS", "192.0.2.1"}}, {}), ConfigError);
+    CHECK(loadConfig({{"REPLAY_INPUT_STALL_S", "0.5"}, {"NMOS_HOST_ADDRESS", "192.0.2.1"}}, {}).config.inputStallS == 0.5);
+    CHECK_THROWS_AS(loadConfig({{"REPLAY_INPUT_STALL_S", "0"}, {"NMOS_HOST_ADDRESS", "192.0.2.1"}}, {}), ConfigError);
 }
 
 TEST_CASE("two domains with one id: the one that has the flow, the origin before its mirror")
@@ -1326,13 +1357,13 @@ TEST_CASE("config export is json and import restores a clip")
     auto const loaded = loadConfig(
         {{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
             {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()}, {"REPLAY_STORAGE_MIN_MBPS", "0"},
-            {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
+            {"NMOS_HOST_ADDRESS", "192.0.2.10"}, {"HOST_ID", "ci"}},
         {});
     Engine engine(loaded.config, loaded.flat);
     engine.openBuffer();
     auto const exported = engine.exportConfigJson();
     CHECK(exported.find("\"secrets\":false") != std::string::npos);
-    CHECK(exported.find("10.4.4.4") != std::string::npos);
+    CHECK(exported.find("192.0.2.10") != std::string::npos);
     CHECK(exported.find("password") == std::string::npos);
     auto const imported = engine.importConfigJson(
         "{\"settings\":{\"CH1_LABEL\":\"PVW\",\"CH1_MOTION\":\"repeat\"},\"clips\":[{\"id\":\"c9\",\"name\":\"goal\",\"camera\":1,\"in_ns\":1,\"out_ns\":2,"
@@ -1428,7 +1459,7 @@ std::unique_ptr<Engine> recordedEngine(std::filesystem::path const& dir, int cou
     auto const loaded = loadConfig(
         {{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
             {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()}, {"REPLAY_STORAGE_MIN_MBPS", "0"},
-            {"REPLAY_PROTECT_MAX_PCT", cap}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
+            {"REPLAY_PROTECT_MAX_PCT", cap}, {"NMOS_HOST_ADDRESS", "192.0.2.10"}, {"HOST_ID", "ci"}},
         {});
     auto engine = std::make_unique<Engine>(loaded.config, loaded.flat);
     engine->openBuffer();
@@ -1677,6 +1708,55 @@ TEST_CASE("clip edits stay on recorded frames, under the protection cap and forw
     // A thumbnail needs the IN frame: an imported clip far outside the buffer has none.
     REQUIRE(engine->importConfigJson("{\"clips\":[{\"id\":\"far\",\"name\":\"far\",\"camera\":1,\"in_ns\":5,\"out_ns\":9}]}").ok);
     CHECK(call(*engine, "GET", "/api/v1/clips/far/thumbnail.jpg").status == 404);
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("a change that cannot be saved is answered with 507 and leaves everything as it was")
+{
+    auto const dir = freshDir("mxl-replay-not-saved");
+    auto engine = recordedEngine(dir, 20);
+    engine->setPosition(1, frameTime(2));
+    engine->markIn(1);
+    engine->setPosition(1, frameTime(6));
+    engine->markOut(1);
+    std::string error;
+    auto const kept = engine->createClip(1, "kept", false, false, error);
+    auto const list = engine->createPlaylist("list", {PlaylistEntry{kept}});
+    REQUIRE(call(*engine, "POST", "/api/v1/clips/" + kept + "/consolidate").status == 200);
+    auto const before = engine->exportConfigJson();
+    auto const unprotected = [&] { return engine->statusJson().find("\"protected_bytes\":0,") != std::string::npos; };
+    REQUIRE(unprotected());
+
+    // Another connection holds the write lock: every write fails, as on a full disk.
+    sqlite3* other = nullptr;
+    REQUIRE(sqlite3_open((dir / "state" / "index.sqlite").c_str(), &other) == SQLITE_OK);
+    REQUIRE(sqlite3_exec(other, "BEGIN IMMEDIATE;", nullptr, nullptr, nullptr) == SQLITE_OK);
+    auto const clip = call(*engine, "POST", "/api/v1/clips", R"({"channel":1,"name":"lost"})");
+    CHECK(clip.status == 507);
+    CHECK(clip.body.find("could not be saved") != std::string::npos);
+    CHECK(call(*engine, "POST", "/api/v1/clips", R"({"channel":1,"all_angles":true})").status == 507);
+    CHECK(unprotected()); // no range is held for a clip that does not exist
+    CHECK(call(*engine, "PATCH", "/api/v1/clips/" + kept, R"({"name":"new"})").status == 507);
+    CHECK(call(*engine, "DELETE", "/api/v1/clips/" + kept).status == 507);
+    CHECK(call(*engine, "POST", "/api/v1/playlists", R"({"name":"lost"})").status == 507);
+    CHECK(call(*engine, "PUT", "/api/v1/playlists/" + list, R"({"name":"new","entries":[]})").status == 507);
+    CHECK(call(*engine, "DELETE", "/api/v1/playlists/" + list).status == 507);
+    CHECK(call(*engine, "POST", "/api/v1/config/import", R"({"clips":[{"id":"clip-900","camera":1,"in_ns":1,"out_ns":2}]})").status == 507);
+    CHECK(engine->exportConfigJson() == before);
+
+    // There is room again: the same request works.
+    sqlite3_exec(other, "ROLLBACK;", nullptr, nullptr, nullptr);
+    sqlite3_close(other);
+    CHECK(call(*engine, "POST", "/api/v1/clips", R"({"channel":1,"name":"saved"})").status == 201);
+    CHECK_FALSE(unprotected());
+
+    // The clip's files cannot be written (a file has the folder's name): the clip keeps its range in the buffer.
+    auto const saved = engine->clips().back().id;
+    std::ofstream(dir / "media" / "library" / saved) << "x";
+    CHECK(call(*engine, "POST", "/api/v1/clips/" + saved + "/consolidate").status == 507);
+    CHECK_FALSE(engine->clip(saved).library);
+    CHECK_FALSE(unprotected());
     engine.reset();
     std::filesystem::remove_all(dir);
 }
@@ -1961,7 +2041,7 @@ TEST_CASE("a channel with an idle playlist starts with it")
     }
     auto const loaded = loadConfig({{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
                                        {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
-                                       {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
+                                       {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"NMOS_HOST_ADDRESS", "192.0.2.10"}, {"HOST_ID", "ci"}},
         {}, readConfigFile((dir / "state" / "config.json").string()));
     CHECK(loaded.config.channelList[0].idlePlaylist == idle);
     {
