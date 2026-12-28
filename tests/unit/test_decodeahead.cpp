@@ -322,7 +322,7 @@ TEST_CASE("a playing channel shows the pictures decoded ahead; a jump decodes it
         {
             luma.push_back(lumaOf(engine->render(1, out)));
             out += static_cast<std::uint64_t>(kPeriod);
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            CHECK(engine->settleDecodeAhead(1)); // however busy the machine is
         }
         for (std::size_t i = 1; i < luma.size(); ++i)
         {
@@ -476,20 +476,19 @@ TEST_CASE("the first frames after OUT are decoded ahead: the next entry, a loop 
     auto const a = clipOf(*engine, 10, 20);
     auto const b = clipOf(*engine, 40, 50);
     std::uint64_t out = at(500);
-    // Renders `grains` grains 10 ms apart; the luma of each.
+    // Renders `grains` grains, each once the worker is ready; the luma of each.
     auto const render = [&](int grains) {
         std::vector<int> luma;
         for (int i = 0; i < grains; ++i)
         {
             luma.push_back(lumaOf(engine->render(1, out)));
             out += static_cast<std::uint64_t>(kPeriod);
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            CHECK(engine->settleDecodeAhead(1)); // however busy the machine is
         }
         return luma;
     };
     auto const notAhead = [&] { return decodeAhead(*engine, "miss") + decodeAhead(*engine, "late"); };
-    // The worker sets up its GPU state at its first decode: time for it before the grains are counted.
-    auto const settle = [] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); };
+    auto const settle = [&] { CHECK(engine->settleDecodeAhead(1)); };
     // One frame of the luma ramp (100 + 10·frame, ±4 after the JPEG round trip).
     auto const shows = [](int luma, int frame) { return std::abs(luma - (100 + 10 * frame)) <= 4; };
 

@@ -130,13 +130,15 @@ TEST_CASE("how a video flow is read: woven in an interlaced house, refused other
     CHECK(videoInputMode(flow("progressive", 25, 1), i25).unsupported.empty());
     CHECK_FALSE(videoInputMode(flow("progressive", 25, 1), i25).interlaced);
     CHECK(videoInputMode(flow("interlaced_tff", 30000, 1001), parseVideoFormat("1080i2997")).interlaced);
-    // A progressive flow at another rate would stall: refused as `rate` in an interlaced house.
+    // A progressive flow at another rate would stall: refused as `rate`.
     CHECK(videoInputMode(flow("progressive", 50, 1), i25).unsupported == "rate");
     CHECK(videoInputMode(flow("progressive", 30000, 1001), i25).unsupported == "rate");
-    // Progressive houses are not changed (a separate PR).
-    CHECK(videoInputMode(flow("progressive", 25, 1), p50).unsupported.empty());
+    CHECK(videoInputMode(flow("progressive", 25, 1), p50).unsupported == "rate");
+    CHECK(videoInputMode(flow("progressive", 150, 1), p50).unsupported == "rate");
+    CHECK(videoInputMode(flow("progressive", 60000, 1001), p50).unsupported == "rate");
+    CHECK(videoInputMode(flow("progressive", 100, 2), p50).unsupported.empty());
 
-    // Another raster: refused as `raster` in an interlaced house, interlaced or progressive.
+    // Another raster: refused as `raster`, interlaced or progressive.
     auto const sized = [](char const* mode, int w, int h) {
         return std::string(R"({"interlace_mode":")") + mode + R"(","grain_rate":{"numerator":25,"denominator":1},"frame_width":)" +
                std::to_string(w) + R"(,"frame_height":)" + std::to_string(h) + "}";
@@ -145,10 +147,21 @@ TEST_CASE("how a video flow is read: woven in an interlaced house, refused other
     CHECK(videoInputMode(sized("interlaced_tff", 1280, 720), i25).unsupported == "raster");
     CHECK(videoInputMode(sized("progressive", 1280, 720), i25).unsupported == "raster");
     CHECK(videoInputMode(sized("progressive", 1920, 1080), i25).unsupported.empty());
+    CHECK(videoInputMode(sized("progressive", 1280, 720), parseVideoFormat("1080p25")).unsupported == "raster");
+    CHECK(videoInputMode(sized("progressive", 3840, 2160), parseVideoFormat("1080p25")).unsupported == "raster");
+    CHECK(videoInputMode(sized("progressive", 1920, 1080), parseVideoFormat("1080p25")).unsupported.empty());
 
     // Nothing to go by: read as progressive, as before.
     CHECK(videoInputMode(R"({"format":"urn:x-nmos:format:video"})", i25).unsupported.empty());
     CHECK_FALSE(videoInputMode("", i25).interlaced);
+}
+
+TEST_CASE("a v210 line is as long as in an MXL grain: whole 128 bytes")
+{
+    CHECK(v210RowBytes(1920) == 5120);
+    CHECK(v210RowBytes(3840) == 10240);
+    CHECK(v210RowBytes(1280) == 3456); // 214 groups of 16 bytes are only 3424
+    CHECK(v210RowBytes(64) == 256);
 }
 
 TEST_CASE("field parity follows the convention: grain 2k is the first field")

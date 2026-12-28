@@ -220,7 +220,8 @@ struct HttpServer::Impl
     struct Worker
     {
         std::thread thread;
-        std::shared_ptr<std::atomic<bool>> done;
+        std::shared_ptr<std::atomic<bool>> handled; // the next upload may start
+        std::shared_ptr<std::atomic<bool>> done;    // the thread can be joined
     };
     std::mutex workerMu;
     std::vector<Worker> workers;
@@ -240,16 +241,18 @@ struct HttpServer::Impl
 
     void startWorker(int fd, HttpRequest request)
     {
+        auto handled = std::make_shared<std::atomic<bool>>(false);
         auto done = std::make_shared<std::atomic<bool>>(false);
         std::lock_guard lock{workerMu};
-        workers.push_back(Worker{std::thread([this, fd, request = std::move(request), done] {
+        workers.push_back(Worker{std::thread([this, fd, request = std::move(request), handled, done] {
             auto const message = responseText(handle(request));
+            ::unlink(request.bodyPath.c_str());
+            handled->store(true);
             sendAll(fd, message.data(), message.size());
             ::close(fd);
-            ::unlink(request.bodyPath.c_str());
             done->store(true);
         }),
-            done});
+            handled, done});
     }
 
     // Requests with a body file in progress: received or handled.
@@ -263,7 +266,7 @@ struct HttpServer::Impl
         std::lock_guard lock{workerMu};
         for (auto const& worker : workers)
         {
-            count += worker.done->load() ? 0 : 1;
+            count += worker.handled->load() ? 0 : 1;
         }
         return count;
     }

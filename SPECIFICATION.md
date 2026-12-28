@@ -103,7 +103,7 @@ of sequences beyond playlists, compressed outputs, HDR.
   Clips, positions, jog and slow motion therefore work on frames. A progressive flow at
   the house frame rate is recorded too. Bottom field first is refused (as on the other
   LeeO86 functions). The video receivers' caps (BCP-004-01) say `interlace_mode`
-  `progressive`, and in an interlaced house also `interlaced_tff`, with `grain_rate`,
+  `progressive` (in an interlaced house also `interlaced_tff`), with `grain_rate`,
   `frame_width` and `frame_height` limited to the house's.
 - Shared convention compliance (the convention's table lives in mxl-multiviewer): replay
   is a reader and a writer of interlaced video, **tff only** (1.8.0): it weaves
@@ -113,10 +113,13 @@ of sequences beyond playlists, compressed outputs, HDR.
   once per flow, and the flow is checked again once a second (a writer that makes it again
   in a recordable format is recorded). Reasons: `interlaced` (an interlaced flow in a
   progressive house, 1.7.1, or `interlaced_psf`), `interlaced_bff` (bottom field first),
-  `interlaced_rate` (an interlaced flow at another frame rate than the house's), and in an
-  interlaced house `rate` (a progressive flow at another rate) and `raster` (another
-  `frame_width` or `frame_height`). A progressive house does not check rate or raster yet
-  (nor does a native HFR camera): a separate change.
+  `interlaced_rate` (an interlaced flow at another frame rate than the house's), `rate` (a
+  progressive flow at another rate) and `raster` (another `frame_width` or `frame_height`).
+  A progressive house checks rate and raster like an interlaced one.
+- Two domain directories can have the same id (a mirror and its origin): the one that has the
+  flow is read, the origin when both have it. While a flow delivers nothing for 1 s, another
+  domain with that id is looked for once a second, and taken when the flow is alive there (its
+  newest grain or sample is under 500 ms old).
 - A connected input that records nothing for `REPLAY_INPUT_STALL_S` (its writer
   stopped, the flow was removed, a fabrics mirror lost its link) logs
   `recording_stopped` once (camera, phase, reason). Recording resumes by itself when
@@ -136,8 +139,10 @@ of sequences beyond playlists, compressed outputs, HDR.
 ### 4.2 High frame rate inputs
 
 - **Native HFR**: a video flow whose grain rate is above the house rate (e.g.
-  100, 120, 150, 200 fps). Recorded as is; the camera's HFR factor is
-  `flow rate / house rate`.
+  100, 120, 150, 200 fps), recorded as is; the camera's HFR factor is
+  `flow rate / house rate`. **Not implemented for MXL inputs**: the reader addresses grains
+  by the house's frame number, so such a flow was never recorded; it is refused with the
+  reason `rate` (§4.1). Phased HFR works.
 - **Phased HFR**: a camera configured as a **phase group** of N video receivers
   (N = 2…4; e.g. 3 × 1080p50 = 150 fps from an HFR camera's 3G-SDI phase outputs,
   arriving via mxl-decklink or mxl-st2110-gateway). Configuration: number of phases,
@@ -185,8 +190,7 @@ of sequences beyond playlists, compressed outputs, HDR.
   Each is one video sender, one audio sender and one ANC (timecode) sender, grouped,
   writing into the replay's own domain (stable ID, never a mirror domain).
 - Output format = house format (`REPLAY_FORMAT`, default 1080p50); all channels and
-  inputs use the same raster. Inputs with another raster are scaled on decode
-  (bilinear/bicubic on GPU), and this is shown as a warning.
+  inputs use the same raster. An input with another raster is refused (`raster`, §4.1).
 - Interlaced house formats (1.8.0): `1080i25` and `1080i2997`, 1920×1080 only (the number is the frame rate,
   as in mxl-test-player's `PLAYER_FORMAT`; `1080i29.97` and a `tff` suffix are accepted,
   `bff` is refused). The engine works at the frame rate; each output frame is written as two
@@ -294,7 +298,9 @@ Per channel (and stored per clip), `motion_mode`:
 - Above 100 %: `mute` or `stretch`.
 - A channel that stands still (paused, cued, ended with *freeze* or *black*, speed 0) is
   silent in every mode: its audio fades out over 2 frames and fades in over 2 frames when
-  it plays or goes live (1.5.0; it repeated the frame's samples before). Live is unchanged.
+  it plays or goes live (1.5.0; it repeated the frame's samples before).
+- A live channel, or a play position, more than 3 frames away from anything recorded is silent
+  too (the camera is gone, or a gap in the recording). The picture is the nearest recorded one.
 - Audio comes from the camera being played (angle switch switches audio), or from a
   fixed "atmos" camera (configurable per channel).
 - **Playlist transitions** (1.6.0, §7): a transition into an entry crossfades the two entries'
@@ -658,7 +664,7 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
 - Inputs: per camera video + audio receivers; phase groups: N video receivers + one
   audio receiver, grouped (`<camera>:Video Phase k`). Video receivers' caps:
   `interlace_mode` `progressive`, in an interlaced house also `interlaced_tff` (§4.1).
-  In an interlaced house the caps also limit `grain_rate`, `frame_width` and
+  The caps also limit `grain_rate`, `frame_width` and
   `frame_height` to the house's. The video flows say `interlaced_tff` at the frame rate and the
   data flows and sources the field rate (§5.5).
 - Outputs: per channel video, audio and data (`video/smpte291`) senders with Sources
