@@ -347,14 +347,30 @@ std::string firstNonLoopbackIpv4()
 std::map<std::string, std::string> withOwnNames(std::map<std::string, std::string> values)
 {
     static constexpr std::pair<char const*, char const*> names[] = {{"MXL_HISTORY_DURATION", "MXL_HISTORY_DURATION_NS"}, {"REPLAY_STATE_DIR", "STATE_DIR"}};
+    // "/config" and "/config/" are one directory.
+    auto const plain = [](std::string text) {
+        while (text.size() > 1 && text.back() == '/')
+        {
+            text.pop_back();
+        }
+        return text;
+    };
     for (auto const& [own, second] : names)
     {
+        // An empty value is not set.
+        for (auto const* name : {own, second})
+        {
+            if (auto const it = values.find(name); it != values.end() && it->second.empty())
+            {
+                values.erase(it);
+            }
+        }
         auto const it = values.find(second);
         if (it == values.end())
         {
             continue;
         }
-        if (values.emplace(own, it->second).first->second != it->second)
+        if (plain(values.emplace(own, it->second).first->second) != plain(it->second))
         {
             throw ConfigError(std::string(own) + " and " + second + " are two names of one setting and have different values");
         }
@@ -813,7 +829,12 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& envIn, std::ma
     {
         checkPreviewPorts(cfg);
     }
-    cfg.logLevel = lower(take(values, "LOG_LEVEL", "info"));
+    cfg.logLevel = lower(take(values, "LOG_LEVEL", ""));
+    std::erase_if(cfg.logLevel, [](unsigned char c) { return std::isspace(c) != 0; });
+    if (cfg.logLevel.empty())
+    {
+        cfg.logLevel = "info";
+    }
     if (cfg.logLevel != "error" && cfg.logLevel != "warn" && cfg.logLevel != "warning" && cfg.logLevel != "info" && cfg.logLevel != "debug")
     {
         throw ConfigError("LOG_LEVEL must be error, warn, info or debug");

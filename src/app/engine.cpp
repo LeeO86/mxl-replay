@@ -13,6 +13,7 @@
 #include "record/hfr.hpp"
 #include "util/json.hpp"
 #include "util/logging.hpp"
+#include "util/uuid.hpp"
 
 #include <fcntl.h>
 #include <sys/statvfs.h>
@@ -287,6 +288,16 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     // Upload bodies a crash (or an OOM kill) left behind.
     std::filesystem::remove_all(uploadDirectory(), ec);
     std::filesystem::create_directories(uploadDirectory(), ec);
+    readFreeBytes();
+    freeBytesThread_ = std::jthread([this](std::stop_token const& stop) {
+        std::mutex mutex;
+        std::condition_variable_any wake;
+        std::unique_lock lock{mutex};
+        while (!wake.wait_for(lock, stop, std::chrono::seconds(1), [&] { return stop.stop_requested(); }))
+        {
+            readFreeBytes();
+        }
+    });
     loadRoutes();
     loadSenders();
     warnSameLabels();
@@ -2960,8 +2971,8 @@ void Engine::loadRoutes()
         bool const video = field("video") != "false";
         Route route;
         route.active = field("active") == "true";
-        route.domainId = field("domain_id");
-        route.flowId = field("flow_id");
+        route.domainId = plainUuid(field("domain_id"));
+        route.flowId = plainUuid(field("flow_id"));
         route.senderId = field("sender_id");
         route.state = field("state").empty() ? (route.active ? "running" : "waiting") : field("state");
         if (camera > 0 && phase > 0)
@@ -3002,6 +3013,8 @@ std::string Engine::routesJson() const
 
 void Engine::setRoute(int camera, int phase, bool video, Route route, bool persist)
 {
+    route.domainId = plainUuid(route.domainId);
+    route.flowId = plainUuid(route.flowId);
     std::lock_guard order{routesFileMutex_};
     std::unique_lock lock{mutex_};
     routes_[std::to_string(camera) + (video ? "v" : "a") + std::to_string(phase)] = std::move(route);
@@ -3034,7 +3047,13 @@ bool Engine::setRouteState(int camera, int phase, bool video, Route const& expec
 void ThreadWatch::beat(std::string const& thread, Clock::time_point now)
 {
     std::lock_guard lock{mutex_};
-    beats_[thread] = now;
+    auto& watched = threads_[thread];
+    if (watched == nullptr)
+    {
+        watched = std::make_shared<WatchedThread>();
+    }
+    watched->last = now;
+    WatchedThread::current = watched;
 }
 
 void ThreadWatch::stop()
@@ -3047,9 +3066,9 @@ std::string ThreadWatch::stalled(Clock::time_point now)
 {
     std::lock_guard lock{mutex_};
     std::string found;
-    for (auto const& [thread, last] : beats_)
+    for (auto const& [thread, watched] : threads_)
     {
-        if (!stopped_ && now - last > std::chrono::seconds(10))
+        if (!stopped_ && !watched->inStorage && now - watched->last.load() > std::chrono::seconds(10))
         {
             found = thread;
             break;
@@ -3118,8 +3137,6 @@ void Engine::loadSenders()
 
 void Engine::setSender(int channel, SenderKind kind, bool enabled, std::string const& client)
 {
-    std::lock_guard order{sendersFileMutex_};
-    std::string text = "{\"off\":[";
     {
         std::lock_guard lock{sendersMutex_};
         bool const changed = enabled ? sendersOff_.erase({channel, kind}) != 0 : sendersOff_.insert({channel, kind}).second;
@@ -3128,18 +3145,45 @@ void Engine::setSender(int channel, SenderKind kind, bool enabled, std::string c
             return;
         }
         ++senderChanges_;
+        sendersSaved_ = false;
+    }
+    sendersChanged_.notify_all();
+    logInfo(enabled ? "sender_enabled" : "sender_disabled", {{"channel", std::to_string(channel)}, {"sender", senderKindName(kind)}, {"client", client}});
+    saveSenders();
+}
+
+void Engine::saveSenders()
+{
+    std::lock_guard order{sendersFileMutex_};
+    std::string text = "{\"off\":[";
+    std::uint64_t change = 0;
+    {
+        std::lock_guard lock{sendersMutex_};
+        if (sendersSaved_)
+        {
+            return;
+        }
+        change = senderChanges_;
         for (auto const& [index, off] : sendersOff_)
         {
             text += (text.back() == '[' ? "\"" : ",\"") + std::to_string(index) + " " + senderKindName(off) + "\"";
         }
     }
-    sendersChanged_.notify_all();
-    logInfo(enabled ? "sender_enabled" : "sender_disabled", {{"channel", std::to_string(channel)}, {"sender", senderKindName(kind)}, {"client", client}});
     std::string error;
-    if (!writeFileDurably(config_.stateDir + "/senders.json", text + "]}\n", error))
+    bool const ok = writeFileDurably(config_.stateDir + "/senders.json", text + "]}\n", error);
+    std::lock_guard lock{sendersMutex_};
+    sendersSaved_ = ok && change == senderChanges_;
+    if (ok == sendersFailed_)
     {
-        logError("state_write_failed", {{"error", error}});
+        ok ? logInfo("senders_saved") : logError("state_write_failed", {{"error", error}, {"retry_s", "1"}});
+        sendersFailed_ = !ok;
     }
+}
+
+bool Engine::sendersSaved() const
+{
+    std::lock_guard lock{sendersMutex_};
+    return sendersSaved_;
 }
 
 bool Engine::senderEnabled(int channel, SenderKind kind) const
@@ -3680,14 +3724,15 @@ std::pair<int, std::string> Engine::admitUpload(std::uint64_t bytes) const
     return {0, {}};
 }
 
-std::uint64_t Engine::freeBytes() const
+void Engine::readFreeBytes()
 {
     struct statvfs st{};
-    if (statvfs(config_.storageDir.c_str(), &st) != 0)
-    {
-        return 0;
-    }
-    return static_cast<std::uint64_t>(st.f_bavail) * static_cast<std::uint64_t>(st.f_frsize);
+    freeBytes_ = statvfs(config_.storageDir.c_str(), &st) == 0 ? static_cast<std::uint64_t>(st.f_bavail) * static_cast<std::uint64_t>(st.f_frsize) : 0;
+}
+
+std::uint64_t Engine::freeBytes() const
+{
+    return freeBytes_;
 }
 
 Catalog::Playlist const& Engine::currentPlaylist(int channel)
@@ -4054,7 +4099,7 @@ std::string Engine::statusJson() const
         << "\",\"label\":" << jsonString(deviceLabel(config_)) << ",\"tai_ns\":" << now << ",\"frame_ns\":" << period
         << ",\"format\":" << jsonString(config_.format.token()) << ",\"gpu\":" << (gpuInterpolate() ? "true" : "false")
         << ",\"flow\":" << jsonString(flowModuleName(config_.flowModule)) << ",\"preset\":" << jsonString(presetName(config_.preset))
-        << ",\"storage_bps\":" << storageBps_ << ",\"free_bytes\":" << freeBytes() << ",\"jpeg\":\"" << jpegRuntimeBackend()
+        << ",\"storage_bps\":" << storageBps_ << ",\"free_bytes\":" << freeBytes() << ",\"senders_saved\":" << (sendersSaved() ? "true" : "false") << ",\"jpeg\":\"" << jpegRuntimeBackend()
         << "\",\"jpeg_bit_depth\":" << jpegStorageBitDepth() << ",\"tsl_enable\":" << (config_.tslEnable ? "true" : "false")
         << ",\"cameras\":[";
     for (std::size_t i = 0; i < cameras_.size(); ++i)

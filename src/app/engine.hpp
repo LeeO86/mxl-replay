@@ -18,6 +18,7 @@
 #include "media/audio.hpp"
 #include "record/ring.hpp"
 #include "tally/tsl.hpp"
+#include "util/storage_wait.hpp"
 
 #include <array>
 #include <atomic>
@@ -29,6 +30,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace replay
@@ -87,6 +89,7 @@ public:
     using Clock = std::chrono::steady_clock;
     // `thread` made a pass. It is watched from its first one on: a slow start is not a stall.
     void beat(std::string const& thread, Clock::time_point now = Clock::now());
+    // While the calling thread waits for storage (StorageWait) it does not count as standing still.
     // The replay stops: nothing is watched any more.
     void stop();
     // A thread that made no pass for 10 s, or "". Logs when that changes.
@@ -94,7 +97,7 @@ public:
 
 private:
     std::mutex mutex_;
-    std::map<std::string, Clock::time_point> beats_;
+    std::map<std::string, std::shared_ptr<WatchedThread>> threads_;
     bool stopped_ = false;
     std::string logged_;
 };
@@ -237,6 +240,9 @@ public:
     // follows). Kept in the state directory's senders.json. `client` made the change (log). Nothing else than an
     // IS-05 activation switches a sender off; without NMOS every sender is on.
     void setSender(int channel, SenderKind kind, bool enabled, std::string const& client);
+    // Writes senders.json when the last try failed. The sender thread calls it every second.
+    void saveSenders();
+    [[nodiscard]] bool sendersSaved() const;
     [[nodiscard]] bool senderEnabled(int channel, SenderKind kind) const;
     // Waits until a sender changed after change number `seen`, at most `most`; returns the last change number.
     std::uint64_t waitForSenders(std::uint64_t seen, std::chrono::milliseconds most);
@@ -527,6 +533,8 @@ private:
     std::condition_variable sendersChanged_;
     std::set<std::pair<int, SenderKind>> sendersOff_;
     std::uint64_t senderChanges_ = 0;
+    bool sendersSaved_ = true;  // the file says what sendersOff_ says
+    bool sendersFailed_ = false; // the last write failed (logged once)
     std::mutex sendersFileMutex_; // as routesFileMutex_
     bool gpu_ = false;
     double storageBps_ = 0;
@@ -548,5 +556,11 @@ private:
     std::function<void(ReadAhead::Request const&, std::uint64_t)> readAheadObserver_;
     // Last: its thread reads the rings and ends before they are destroyed.
     std::unique_ptr<ReadAhead> readAhead_;
+
+    // Read once a second by a thread of its own: a storage that hangs must not hold up the status, and with it
+    // the playout. Last member, so it ends before the others.
+    void readFreeBytes();
+    std::atomic<std::uint64_t> freeBytes_{0};
+    std::jthread freeBytesThread_;
 };
 } // namespace replay

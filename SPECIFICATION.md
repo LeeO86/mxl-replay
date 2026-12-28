@@ -546,7 +546,8 @@ status carries the timecodes the UI shows (§5.5), formatted by the server.
 `/livez`, `/readyz`, `/statusz`, `/metrics` on `WEB_PORT`. HTTP starts before the
 retained segments are indexed: `/livez` answers at once (and 503 when a playout or camera reader
 thread made no pass for 10 s: `{"status":"stalled","thread":"playout 1"}`, log
-`media_thread_stalled`; a thread counts from its first pass on, and not while the replay stops), while `/readyz` and the API stay
+`media_thread_stalled`; a thread counts from its first pass on, and not while the replay stops or while
+it waits for the recording storage), while `/readyz` and the API stay
 503 until the index is built. `/readyz` then says `no_output_flows` until the flows
 of every sender that is on are open (a flow that could not be opened is tried again every second) and, when a registry address is set, `registering` until the Query API has
 listed the node once since the start. A registry that is lost later does not take readiness
@@ -688,7 +689,11 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
   and the recording go on: flows are made and removed on a thread of their own, not on the playout's.
   Sender, flow and source stay in NMOS, and IS-04 `subscription.active` is `master_enable`, with or
   without a camera signal. The state is in `senders.json` in the state directory (`{"off":["1 video"]}`)
-  and is restored at the start. Each change is logged with the client's address (`sender_disabled`,
+  and is restored at the start; a failed write is tried again every second (`senders_saved` in the
+  status, `state_write_failed` and `senders_saved` in the log). After "on", the first grains of the new
+  flow take longer to write, because their memory is new: in the first second a mean of 4 ms instead of
+  1.7 ms for a channel at 1080p50, and 12 to 13 ms instead of 7.4 ms at 2160p50 (lab, 1 s history).
+  Other flows lost nothing while a sender was switched every 0.7 s at 1080p50. Each change is logged with the client's address (`sender_disabled`,
   `sender_enabled`). The status has it per channel (`senders`), `GET /api/v1/nmos` as
   `video_enabled`, `audio_enabled`, `data_enabled`. With `NMOS_ENABLE=false` every sender is on.
 - Two channels, or two cameras, with one label are logged (`same_label`) and shown in the UI, not refused.
