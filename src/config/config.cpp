@@ -344,8 +344,29 @@ std::string firstNonLoopbackIpv4()
     return found;
 }
 
-std::string stateDirectory(std::map<std::string, std::string> const& env, std::map<std::string, std::string> const& file)
+std::map<std::string, std::string> withOwnNames(std::map<std::string, std::string> values)
 {
+    static constexpr std::pair<char const*, char const*> names[] = {{"MXL_HISTORY_DURATION", "MXL_HISTORY_DURATION_NS"}, {"REPLAY_STATE_DIR", "STATE_DIR"}};
+    for (auto const& [own, second] : names)
+    {
+        auto const it = values.find(second);
+        if (it == values.end())
+        {
+            continue;
+        }
+        if (values.emplace(own, it->second).first->second != it->second)
+        {
+            throw ConfigError(std::string(own) + " and " + second + " are two names of one setting and have different values");
+        }
+        values.erase(it);
+    }
+    return values;
+}
+
+std::string stateDirectory(std::map<std::string, std::string> const& envIn, std::map<std::string, std::string> const& fileIn)
+{
+    auto const env = withOwnNames(envIn);
+    auto const file = withOwnNames(fileIn);
     if (env.count("REPLAY_STATE_DIR") != 0)
     {
         return env.at("REPLAY_STATE_DIR");
@@ -570,9 +591,12 @@ LoadedConfig loadStartupConfig(std::map<std::string, std::string> const& env, st
     return loadConfig(env, file, state);
 }
 
-LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<std::string, std::string> const& file,
-    std::map<std::string, std::string> const& state)
+LoadedConfig loadConfig(std::map<std::string, std::string> const& envIn, std::map<std::string, std::string> const& fileIn,
+    std::map<std::string, std::string> const& stateIn)
 {
+    auto const env = withOwnNames(envIn);
+    auto const file = withOwnNames(fileIn);
+    auto const state = withOwnNames(stateIn);
     auto const known = configKeys();
     auto rejectUnknown = [&](std::map<std::string, std::string> const& source, char const* origin) {
         for (auto const& [key, value] : source)
@@ -669,36 +693,36 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     bool flag = false;
     if (!parseBool(take(values, "REPLAY_PLAY_ON_FIRST_CLICK", "false"), &flag))
     {
-        throw ConfigError("REPLAY_PLAY_ON_FIRST_CLICK must be a boolean");
+        throw ConfigError("REPLAY_PLAY_ON_FIRST_CLICK must be true or false (also 1/0, yes/no, on/off)");
     }
     cfg.playOnFirstClick = flag;
     if (!parseBool(take(values, "REPLAY_ALLOW_CPU_INTERP", "false"), &flag))
     {
-        throw ConfigError("REPLAY_ALLOW_CPU_INTERP must be a boolean");
+        throw ConfigError("REPLAY_ALLOW_CPU_INTERP must be true or false (also 1/0, yes/no, on/off)");
     }
     cfg.allowCpuInterp = flag;
     cfg.storageMinMbps = parseDouble("REPLAY_STORAGE_MIN_MBPS", take(values, "REPLAY_STORAGE_MIN_MBPS", "100"), 0, 100000);
     if (!parseBool(take(values, "REPLAY_ODIRECT", "false"), &flag))
     {
-        throw ConfigError("REPLAY_ODIRECT must be a boolean");
+        throw ConfigError("REPLAY_ODIRECT must be true or false (also 1/0, yes/no, on/off)");
     }
     cfg.odirect = flag;
     if (!parseBool(take(values, "REPLAY_SYNTHETIC", "false"), &flag))
     {
-        throw ConfigError("REPLAY_SYNTHETIC must be a boolean");
+        throw ConfigError("REPLAY_SYNTHETIC must be true or false (also 1/0, yes/no, on/off)");
     }
     cfg.synthetic = flag;
     cfg.scanPath = take(values, "MXL_DOMAIN_SCAN_PATH", "/Volumes/mxl");
     cfg.historyDurationNs = parseU64("MXL_HISTORY_DURATION", take(values, "MXL_HISTORY_DURATION", "2000000000"), 1, 86400000000000ull);
     if (!parseBool(take(values, "MXL_CLEANUP_ON_EXIT", "false"), &flag))
     {
-        throw ConfigError("MXL_CLEANUP_ON_EXIT must be a boolean");
+        throw ConfigError("MXL_CLEANUP_ON_EXIT must be true or false (also 1/0, yes/no, on/off)");
     }
     cfg.cleanupOnExit = flag;
     cfg.shutdownTimeoutS = parseInt("SHUTDOWN_TIMEOUT_S", take(values, "SHUTDOWN_TIMEOUT_S", "10"), 1, 600);
     if (!parseBool(take(values, "NMOS_ENABLE", "true"), &flag))
     {
-        throw ConfigError("NMOS_ENABLE must be a boolean");
+        throw ConfigError("NMOS_ENABLE must be true or false (also 1/0, yes/no, on/off)");
     }
     cfg.nmosEnable = flag;
     cfg.nmosRegistryAddress = take(values, "NMOS_REGISTRY_ADDRESS", "");
@@ -718,7 +742,7 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     }
     if (!parseBool(take(values, "NMOS_DNS_SD", "false"), &flag))
     {
-        throw ConfigError("NMOS_DNS_SD must be a boolean");
+        throw ConfigError("NMOS_DNS_SD must be true or false (also 1/0, yes/no, on/off)");
     }
     cfg.nmosDnsSd = flag;
     cfg.nmosPort = parseInt("NMOS_PORT", take(values, "NMOS_PORT", "3302"), 1, 65535);
@@ -751,7 +775,7 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     }
     if (!parseBool(take(values, "WEB_ENABLE", "true"), &flag))
     {
-        throw ConfigError("WEB_ENABLE must be a boolean");
+        throw ConfigError("WEB_ENABLE must be true or false (also 1/0, yes/no, on/off)");
     }
     cfg.webEnable = flag;
     cfg.webPort = parseInt("WEB_PORT", take(values, "WEB_PORT", "8150"), 0, 65535);
@@ -790,6 +814,10 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
         checkPreviewPorts(cfg);
     }
     cfg.logLevel = lower(take(values, "LOG_LEVEL", "info"));
+    if (cfg.logLevel != "error" && cfg.logLevel != "warn" && cfg.logLevel != "warning" && cfg.logLevel != "info" && cfg.logLevel != "debug")
+    {
+        throw ConfigError("LOG_LEVEL must be error, warn, info or debug");
+    }
     cfg.logFormat = lower(take(values, "LOG_FORMAT", "json"));
     cfg.configFile = take(values, "REPLAY_CONFIG_FILE", "");
     cfg.outputDomainId = take(values, "MXL_OUTPUT_DOMAIN_ID", "");
@@ -812,11 +840,11 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
         camera.colour = take(values, "CAM" + std::to_string(i) + "_COLOUR", take(values, "CAM" + std::to_string(i) + "_COLOR", colours[(i - 1) % 12]));
         if (!parseBool(take(values, "CAM" + std::to_string(i) + "_RECORD", "true"), &camera.record))
         {
-            throw ConfigError("CAM record flag must be a boolean");
+            throw ConfigError("CAM" + std::to_string(i) + "_RECORD must be true or false (also 1/0, yes/no, on/off)");
         }
         if (!parseBool(take(values, "CAM" + std::to_string(i) + "_AUDIO", "true"), &camera.audio))
         {
-            throw ConfigError("CAM audio flag must be a boolean");
+            throw ConfigError("CAM" + std::to_string(i) + "_AUDIO must be true or false (also 1/0, yes/no, on/off)");
         }
         camera.phases = parseInt("CAM_PHASES", take(values, "CAM" + std::to_string(i) + "_PHASES", "1"), 1, 4);
         camera.bufferHours = parseDouble("CAM_BUFFER_HOURS", take(values, "CAM" + std::to_string(i) + "_BUFFER_HOURS", std::to_string(cfg.bufferHours)), 0.01, 48);
@@ -886,18 +914,18 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
         channel.atmosCamera = parseInt("CH_ATMOS", take(values, "CH" + std::to_string(i) + "_ATMOS", "0"), 0, cfg.inputs);
         if (!parseBool(take(values, "CH" + std::to_string(i) + "_LOCK", i == 2 ? "false" : "false"), &channel.lockToFirst))
         {
-            throw ConfigError("CH lock must be a boolean");
+            throw ConfigError("CH" + std::to_string(i) + "_LOCK must be true or false (also 1/0, yes/no, on/off)");
         }
         if (!parseBool(take(values, "CH" + std::to_string(i) + "_PLAY_ON_TALLY", "true"), &channel.playOnTally))
         {
-            throw ConfigError("CH play on tally must be a boolean");
+            throw ConfigError("CH" + std::to_string(i) + "_PLAY_ON_TALLY must be true or false (also 1/0, yes/no, on/off)");
         }
         channel.idlePlaylist = take(values, "CH" + std::to_string(i) + "_IDLE_PLAYLIST", "");
         cfg.channelList.push_back(channel);
     }
     if (!parseBool(take(values, "TSL_ENABLE", "false"), &cfg.tslEnable))
     {
-        throw ConfigError("TSL_ENABLE must be a boolean");
+        throw ConfigError("TSL_ENABLE must be true or false (also 1/0, yes/no, on/off)");
     }
     cfg.tslUdpPort = parseInt("TSL_UDP_PORT", take(values, "TSL_UDP_PORT", "8914"), 1, 65535);
     cfg.tslTcpPort = parseInt("TSL_TCP_PORT", take(values, "TSL_TCP_PORT", "8915"), 1, 65535);

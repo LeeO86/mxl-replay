@@ -3079,10 +3079,15 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
                 result.error = "settings must be an object of strings";
                 return result;
             }
+            std::map<std::string, std::string> imported;
             for (auto const& [key, value] : object.members)
             {
-                merged[key] = value.text;
-                state[key] = value.text;
+                imported[key] = value.text;
+            }
+            for (auto const& [key, value] : withOwnNames(std::move(imported)))
+            {
+                merged[key] = value;
+                state[key] = value;
             }
         }
         // A clip's id is also the name of its folder in the library.
