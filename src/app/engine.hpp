@@ -489,6 +489,8 @@ private:
     // Whether the mosaic is drawn for the house grain at `taiNs`.
     [[nodiscard]] bool mosaicDue(std::uint64_t taiNs) const;
     void loadRoutes();
+    // `created`: the files and the folder this export made (a failed one removes them).
+    std::string exportClip(std::string const& id, std::string& error, std::vector<std::string>& created);
     void loadSenders();
     // Logs channels, and cameras, with the same label: controllers connect by label (lock held).
     void warnSameLabels() const;

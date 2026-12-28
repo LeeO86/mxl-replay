@@ -89,7 +89,7 @@ Process state lives in `REPLAY_STATE_DIR` (default `/config`): `index.sqlite` (c
 | `REPLAY_PROTECT_MAX_PCT` | 50 |
 | `REPLAY_FLOW_MODULE` | `dis-cuda` (`ofa` is accepted and still uses the DIS path) |
 | `REPLAY_INTERP_PRESET` | `balanced` |
-| `REPLAY_SLOWMO_AUDIO` | `mute` |
+| `REPLAY_SLOWMO_AUDIO` | `mute`. `follow`: the pitch changes with the speed. `stretch`: the pitch stays, but the sound buzzes and has a short gap in each frame; better not for programme sound yet |
 | `REPLAY_RAMP_FRAMES` | 3 |
 | `REPLAY_HFR_SNAP` | 0.1 |
 | `REPLAY_SEGMENT_SECONDS` | 10 |

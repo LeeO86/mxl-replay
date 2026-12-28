@@ -1742,14 +1742,35 @@ TEST_CASE("a change that cannot be saved is answered with 507 and leaves everyth
     CHECK(call(*engine, "POST", "/api/v1/playlists", R"({"name":"lost"})").status == 507);
     CHECK(call(*engine, "PUT", "/api/v1/playlists/" + list, R"({"name":"new","entries":[]})").status == 507);
     CHECK(call(*engine, "DELETE", "/api/v1/playlists/" + list).status == 507);
-    CHECK(call(*engine, "POST", "/api/v1/config/import", R"({"clips":[{"id":"clip-900","camera":1,"in_ns":1,"out_ns":2}]})").status == 507);
+    CHECK(call(*engine, "POST", "/api/v1/config/import", R"({"settings":{"CH1_AUDIO":"follow"},"clips":[{"id":"clip-900","camera":1,"in_ns":1,"out_ns":2}]})").status == 507);
     CHECK(engine->exportConfigJson() == before);
+    CHECK(engine->config().channelList[0].audio == AudioMode::Mute);
+    CHECK_FALSE(std::filesystem::exists(dir / "state" / "config.json"));
+    CHECK_FALSE(std::filesystem::exists(dir / "state" / "config.json.import"));
+    CHECK(call(*engine, "POST", "/api/v1/clips/" + kept + "/consolidate").status == 200); // nothing to store
 
     // There is room again: the same request works.
     sqlite3_exec(other, "ROLLBACK;", nullptr, nullptr, nullptr);
     sqlite3_close(other);
     CHECK(call(*engine, "POST", "/api/v1/clips", R"({"channel":1,"name":"saved"})").status == 201);
     CHECK_FALSE(unprotected());
+
+    // The settings of an import cannot be written: 507, and neither they nor its clips are taken.
+    std::filesystem::create_directories(dir / "state" / "config.json.import.tmp");
+    auto const now = engine->exportConfigJson();
+    CHECK(call(*engine, "POST", "/api/v1/config/import", R"({"settings":{"CH1_AUDIO":"follow"},"clips":[{"id":"clip-900","camera":1,"in_ns":1,"out_ns":2}]})").status == 507);
+    CHECK(engine->exportConfigJson() == now);
+    CHECK(engine->config().channelList[0].audio == AudioMode::Mute);
+    std::filesystem::remove(dir / "state" / "config.json.import.tmp");
+
+    // A consolidate that fails on its way (a folder has a frame's name) removes what it wrote, not what was there.
+    auto const half = engine->clips().back().id;
+    auto const folder = dir / "media" / "library" / half;
+    std::filesystem::create_directories(folder / "frame_2.jpg" / "x");
+    CHECK(call(*engine, "POST", "/api/v1/clips/" + half + "/consolidate").status == 507);
+    CHECK(std::distance(std::filesystem::directory_iterator(folder), std::filesystem::directory_iterator{}) == 1);
+    CHECK_FALSE(unprotected());
+    std::filesystem::remove_all(folder);
 
     // The clip's files cannot be written (a file has the folder's name): the clip keeps its range in the buffer.
     auto const saved = engine->clips().back().id;

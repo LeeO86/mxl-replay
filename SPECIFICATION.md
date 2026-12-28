@@ -296,6 +296,9 @@ Per channel (and stored per clip), `motion_mode`:
 - Below 100 % (default `slowmo_audio=mute`): audio fades out over 2 frames. Options:
   `mute` (default), `stretch` (pitch-preserving time-stretch, phase vocoder with WSOLA
   fallback), `follow` (plain resample, pitch changes — for effect only).
+  Known limit of `stretch`: each frame is stretched alone, without the state of the one before. Level and
+  pitch are right, but there is a buzz at the frame rate and a gap in each frame (8 % of it up to 0.75×,
+  38 % at 0.9×). It needs a stretcher that goes on from frame to frame.
 - Above 100 %: `mute` or `stretch`.
 - A channel that stands still (paused, cued, ended with *freeze* or *black*, speed 0) is
   silent in every mode: its audio fades out over 2 frames and fades in over 2 frames when
