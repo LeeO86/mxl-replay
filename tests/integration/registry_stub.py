@@ -63,7 +63,9 @@ def handler_for(registry, query):
                 self._send(201, b"{}")
                 return
             if "/health/nodes/" in path:
-                self._send(200, b"{}")
+                # An unknown node (the registry restarted empty) has to register again.
+                known = path.rstrip("/").split("/")[-1] in registry.resources.get("node", {})
+                self._send(200 if known else 404, b"{}")
                 return
             self._send(200, b"{}")
 

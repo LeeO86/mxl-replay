@@ -54,6 +54,25 @@ bool sendAll(int fd, char const* data, std::size_t size)
     return true;
 }
 
+// "address:port" of the client, for the logs.
+std::string peerOf(int fd)
+{
+    sockaddr_in addr{};
+    socklen_t len = sizeof(addr);
+    char text[INET_ADDRSTRLEN] = "?";
+    if (::getpeername(fd, reinterpret_cast<sockaddr*>(&addr), &len) == 0 && addr.sin_family == AF_INET)
+    {
+        ::inet_ntop(AF_INET, &addr.sin_addr, text, sizeof(text));
+        return std::string(text) + ":" + std::to_string(ntohs(addr.sin_port));
+    }
+    return text;
+}
+
+// A web UI that falls this far behind with the status messages is dropped (its UI reconnects).
+constexpr std::size_t kMaxQueuedBytes = 1 << 20;
+// A client that takes nothing of its answer for this long is dropped.
+constexpr auto kSendStall = std::chrono::seconds(30);
+
 std::string statusText(int status)
 {
     switch (status)
@@ -66,6 +85,8 @@ std::string statusText(int status)
         return "Bad Request";
     case 404:
         return "Not Found";
+    case 405:
+        return "Method Not Allowed";
     case 409:
         return "Conflict";
     case 411:
@@ -186,6 +207,12 @@ struct HttpServer::Impl
         bool websocket = false;
         std::string buffer;
         bool closing = false; // shut down by broadcast; the loop closes it
+        // Bytes still to send. The loop and broadcast() only send what the socket takes at once
+        // (MSG_DONTWAIT), so a client that reads slowly or not at all never holds up the server.
+        std::string out;
+        bool closeAfter = false; // an HTTP answer: close once `out` is sent
+        std::string peer;
+        std::chrono::steady_clock::time_point lastSent = std::chrono::steady_clock::now();
         std::shared_ptr<BodyFile> body; // set while a body goes to a file
         std::chrono::steady_clock::time_point lastData = std::chrono::steady_clock::now();
     };
@@ -195,7 +222,8 @@ struct HttpServer::Impl
     struct Worker
     {
         std::thread thread;
-        std::shared_ptr<std::atomic<bool>> done;
+        std::shared_ptr<std::atomic<bool>> handled; // the next upload may start
+        std::shared_ptr<std::atomic<bool>> done;    // the thread can be joined
     };
     std::mutex workerMu;
     std::vector<Worker> workers;
@@ -215,16 +243,18 @@ struct HttpServer::Impl
 
     void startWorker(int fd, HttpRequest request)
     {
+        auto handled = std::make_shared<std::atomic<bool>>(false);
         auto done = std::make_shared<std::atomic<bool>>(false);
         std::lock_guard lock{workerMu};
-        workers.push_back(Worker{std::thread([this, fd, request = std::move(request), done] {
+        workers.push_back(Worker{std::thread([this, fd, request = std::move(request), handled, done] {
             auto const message = responseText(handle(request));
+            ::unlink(request.bodyPath.c_str());
+            handled->store(true);
             sendAll(fd, message.data(), message.size());
             ::close(fd);
-            ::unlink(request.bodyPath.c_str());
             done->store(true);
         }),
-            done});
+            handled, done});
     }
 
     // Requests with a body file in progress: received or handled.
@@ -238,7 +268,7 @@ struct HttpServer::Impl
         std::lock_guard lock{workerMu};
         for (auto const& worker : workers)
         {
-            count += worker.done->load() ? 0 : 1;
+            count += worker.handled->load() ? 0 : 1;
         }
         return count;
     }
@@ -260,6 +290,30 @@ struct HttpServer::Impl
         }
     }
 
+    // Sends as much of conn.out as the socket takes without waiting. False: the connection failed.
+    static bool flush(Conn& conn, std::chrono::steady_clock::time_point now)
+    {
+        while (!conn.out.empty())
+        {
+            auto const n = ::send(conn.fd, conn.out.data(), conn.out.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
+            if (n < 0 && errno == EINTR)
+            {
+                continue;
+            }
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            {
+                return true;
+            }
+            if (n <= 0)
+            {
+                return false;
+            }
+            conn.out.erase(0, static_cast<std::size_t>(n));
+            conn.lastSent = now;
+        }
+        return true;
+    }
+
     void loop()
     {
         while (run.load())
@@ -270,7 +324,7 @@ struct HttpServer::Impl
                 std::lock_guard lock{connMu};
                 for (auto const& conn : conns)
                 {
-                    fds.push_back(pollfd{conn.fd, POLLIN, 0});
+                    fds.push_back(pollfd{conn.fd, static_cast<short>(POLLIN | (conn.out.empty() ? 0 : POLLOUT)), 0});
                 }
             }
             if (::poll(fds.data(), static_cast<nfds_t>(fds.size()), 200) < 0)
@@ -282,11 +336,15 @@ struct HttpServer::Impl
                 int const fd = ::accept(listenFd, nullptr, nullptr);
                 if (fd >= 0)
                 {
-                    // A client that stops reading cannot hold the loop for long.
+                    // The loop never waits for a client (MSG_DONTWAIT). An upload's answer is sent
+                    // by its worker thread; a client that stops reading holds that worker 2 s at most.
                     timeval timeout{2, 0};
                     ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+                    Conn conn;
+                    conn.fd = fd;
+                    conn.peer = peerOf(fd);
                     std::lock_guard lock{connMu};
-                    conns.push_back(Conn{fd, false, {}, false});
+                    conns.push_back(std::move(conn));
                 }
             }
             reapWorkers(false);
@@ -337,6 +395,10 @@ struct HttpServer::Impl
                         continue;
                     }
                     conn.lastData = now;
+                    if (conn.closeAfter)
+                    {
+                        continue; // answered; more input is not read as a new request
+                    }
                     if (conn.body)
                     {
                         // Only this thread changes `conns`: the disk write does not hold up broadcast().
@@ -474,7 +536,7 @@ struct HttpServer::Impl
                         if (continues)
                         {
                             static char const kContinue[] = "HTTP/1.1 100 Continue\r\n\r\n";
-                            sendAll(conn.fd, kContinue, sizeof(kContinue) - 1);
+                            conn.out += kContinue; // sent at the end of this round, without waiting
                         }
                         if (!body->refusal)
                         {
@@ -529,6 +591,7 @@ struct HttpServer::Impl
                 }
             }
             std::vector<int> upgraded;
+            std::vector<std::pair<int, std::string>> replies; // queued on the connection below
             for (auto const& job : jobs)
             {
                 HttpResponse response = job.fixed ? job.response : handle(job.request);
@@ -540,26 +603,58 @@ struct HttpServer::Impl
                     auto const accept = base64Encode(digest.data(), digest.size());
                     std::string upgrade = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept +
                                           "\r\n\r\n";
-                    if (!sendAll(job.fd, upgrade.data(), upgrade.size()))
-                    {
-                        drop.push_back(job.fd);
-                    }
-                    else
-                    {
-                        upgraded.push_back(job.fd);
-                    }
+                    replies.emplace_back(job.fd, std::move(upgrade));
+                    upgraded.push_back(job.fd);
                     continue;
                 }
-                auto const message = responseText(response);
-                sendAll(job.fd, message.data(), message.size());
-                drop.push_back(job.fd);
+                replies.emplace_back(job.fd, responseText(response));
             }
             std::lock_guard lock{connMu};
+            auto const now = std::chrono::steady_clock::now();
             for (auto& conn : conns)
             {
-                if (std::find(upgraded.begin(), upgraded.end(), conn.fd) != upgraded.end())
+                for (auto& [fd, text] : replies)
                 {
-                    conn.websocket = true;
+                    if (fd == conn.fd)
+                    {
+                        conn.out += text;
+                        conn.lastSent = now;
+                        if (std::find(upgraded.begin(), upgraded.end(), conn.fd) != upgraded.end())
+                        {
+                            conn.websocket = true;
+                        }
+                        else
+                        {
+                            conn.closeAfter = true;
+                        }
+                    }
+                }
+                if (std::find(drop.begin(), drop.end(), conn.fd) != drop.end())
+                {
+                    continue;
+                }
+                // Send what the socket takes now; the rest waits for POLLOUT.
+                if (!flush(conn, now))
+                {
+                    drop.push_back(conn.fd);
+                }
+                else if (conn.out.empty() && conn.closeAfter)
+                {
+                    drop.push_back(conn.fd);
+                }
+                else if (!conn.out.empty() && now - conn.lastSent > kSendStall)
+                {
+                    logWarn("http_client_dropped", {{"peer", conn.peer}, {"reason", "took nothing for 30 s"}, {"queued_bytes", std::to_string(conn.out.size())}});
+                    drop.push_back(conn.fd);
+                }
+            }
+            // A dropped body's file goes first, so a client that sees the connection close finds
+            // no file left behind.
+            for (auto& conn : conns)
+            {
+                if (std::find(drop.begin(), drop.end(), conn.fd) != drop.end())
+                {
+                    conn.body.reset();
                 }
             }
             for (int fd : drop)
@@ -657,6 +752,20 @@ int HttpServer::port() const
     return impl_->boundPort;
 }
 
+bool portFree(int port)
+{
+    int const fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    int const one = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons(static_cast<std::uint16_t>(port));
+    bool const free = ::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
+    ::close(fd);
+    return free;
+}
+
 int httpGetStatus(std::string const& host, int port, std::string const& path, int timeoutMs)
 {
     int const fd = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -739,6 +848,7 @@ void HttpServer::broadcast(std::string const& text)
         }
     }
     frame.insert(frame.end(), text.begin(), text.end());
+    auto const now = std::chrono::steady_clock::now();
     std::lock_guard lock{impl_->connMu};
     for (auto& conn : impl_->conns)
     {
@@ -746,20 +856,18 @@ void HttpServer::broadcast(std::string const& text)
         {
             continue;
         }
-        // Never wait for a client: one that cannot take the whole message now (asleep, on a slow
-        // link) is shut down, the loop closes it, and its UI reconnects. A message cut in half
-        // would break the stream anyway.
-        std::size_t sent = 0;
-        while (sent < frame.size())
+        // Never wait for a client: the message is queued and sent as the socket takes it. A UI
+        // that falls more than kMaxQueuedBytes behind (asleep, on a slow link) is shut down, the
+        // loop closes it, and the UI reconnects.
+        if (conn.out.size() + frame.size() > kMaxQueuedBytes)
         {
-            auto const n = ::send(conn.fd, frame.data() + sent, frame.size() - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
-            if (n <= 0)
-            {
-                break;
-            }
-            sent += static_cast<std::size_t>(n);
+            logWarn("websocket_client_dropped", {{"peer", conn.peer}, {"queued_bytes", std::to_string(conn.out.size())}});
+            conn.closing = true;
+            ::shutdown(conn.fd, SHUT_RDWR);
+            continue;
         }
-        if (sent < frame.size())
+        conn.out.append(reinterpret_cast<char const*>(frame.data()), frame.size());
+        if (!Impl::flush(conn, now))
         {
             conn.closing = true;
             ::shutdown(conn.fd, SHUT_RDWR);

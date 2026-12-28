@@ -7,10 +7,13 @@
 #include "util/json.hpp"
 #include "util/logging.hpp"
 
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <thread>
 #include <vector>
 
@@ -32,12 +35,7 @@ VideoInputMode videoInputMode(std::string const& flowDef, VideoFormat const& hou
     auto const* mode = def.get("interlace_mode");
     auto const text = mode != nullptr ? jsonText(*mode) : std::nullopt;
     bool const progressive = !text || *text == "progressive";
-    if (!house.interlaced)
-    {
-        // Progressive house: as 1.7.1 (rate and raster are not checked here yet).
-        return progressive ? VideoInputMode{} : VideoInputMode{false, "interlaced"};
-    }
-    if (!progressive && *text != "interlaced_tff" && *text != "interlaced_bff")
+    if (!progressive && (!house.interlaced || (*text != "interlaced_tff" && *text != "interlaced_bff")))
     {
         return {false, "interlaced"};
     }
@@ -45,7 +43,8 @@ VideoInputMode videoInputMode(std::string const& flowDef, VideoFormat const& hou
     {
         return {false, "interlaced_bff"};
     }
-    // Interlaced house: the flow's frame rate and raster must be the house's, else it would stall.
+    // The flow's frame rate and raster must be the house's: grains are addressed by the house's frame
+    // number and read as pictures of the house's size.
     auto const number = [&def](char const* object, char const* key) -> std::optional<std::int64_t> {
         auto const* parent = object != nullptr ? def.get(object) : &def;
         auto const* value = parent != nullptr ? parent->get(key) : nullptr;
@@ -91,6 +90,48 @@ std::string readFlowDef(mxlInstance instance, std::string const& flowId)
     buffer.resize(std::strlen(buffer.c_str()));
     return buffer;
 }
+
+// The file a flow reader opens; 0 when there is none.
+ino_t flowInode(std::string const& domainPath, std::string const& flowId)
+{
+    struct stat info{};
+    return ::stat((std::filesystem::path(domainPath) / (flowId + ".mxl-flow") / "data").c_str(), &info) == 0 ? info.st_ino : 0;
+}
+
+// The files of a dead flow stay on disk: "the directory exists" does not say that the flow is alive. When a
+// source moves between hosts, a mirror and its origin with one domain id can both be here. Returns another
+// domain with this id and flow whose newest grain or sample is less than 500 ms old.
+std::optional<DomainInfo> findLiveCopy(std::string const& root, std::string const& id, std::string const& flowId, std::string const& current)
+{
+    for (auto const& domain : scanDomains(root))
+    {
+        std::error_code ec;
+        if (domain.id != id || domain.path == current || !std::filesystem::is_directory(std::filesystem::path(domain.path) / (flowId + ".mxl-flow"), ec))
+        {
+            continue;
+        }
+        auto* instance = mxlCreateInstance(domain.path.c_str(), nullptr);
+        if (instance == nullptr)
+        {
+            continue;
+        }
+        bool live = false;
+        mxlFlowReader reader = nullptr;
+        if (mxlCreateFlowReader(instance, flowId.c_str(), nullptr, &reader) == MXL_STATUS_OK)
+        {
+            mxlFlowInfo info{};
+            live = mxlFlowReaderGetInfo(reader, &info) == MXL_STATUS_OK && info.runtime.headIndex != MXL_UNDEFINED_INDEX &&
+                mxlIndexToTimestamp(&info.config.common.grainRate, info.runtime.headIndex) + 500000000ull > mxlGetTime();
+            mxlReleaseFlowReader(instance, reader);
+        }
+        mxlDestroyInstance(instance);
+        if (live)
+        {
+            return domain;
+        }
+    }
+    return std::nullopt;
+}
 } // namespace
 #endif
 
@@ -133,6 +174,7 @@ void MxlBridge::start()
 {
 #if !defined(REPLAY_WITH_MXL)
     logInfo("mxl_disabled", {{"reason", "built without libmxl"}});
+    engine_.health().outputFlows = true;
 #else
     auto const& cfg = engine_.config();
     auto const domain = ensureOutputDomain(cfg.outputDomainDir, cfg.outputDomainId, cfg.historyDurationNs);
@@ -151,6 +193,7 @@ void MxlBridge::start()
     auto const& ids = engine_.ids();
     mxlRational const rate{cfg.format.rateNum, cfg.format.rateDen};
     (void)rate;
+    bool flowsOpen = true;
     for (auto const& channel : cfg.channelList)
     {
         Impl::Writer writer;
@@ -173,14 +216,23 @@ void MxlBridge::start()
         auto audioDef = std::string("{\"id\":\"") + ids.audioFlow(channel.index) + "\",\"format\":\"urn:x-nmos:format:audio\",\"label\":\"" + channel.label +
                         "\",\"tags\":{\"urn:x-nmos:tag:grouphint/v1.0\":[\"" + channel.label +
                         ":Audio\"]},\"media_type\":\"audio/float32\",\"sample_rate\":{\"numerator\":48000,\"denominator\":1},\"channel_count\":2,\"bit_depth\":32}";
-        mxlCreateFlowWriter(impl_->instance, audioDef.c_str(), "{}", &writer.audio, nullptr, &created);
+        // One commit per frame: the hint is the smallest one (1601 of 1601 and 1602 samples at 29.97), so no reader waits longer.
+        auto const commit = 48000LL * cfg.format.rateDen / cfg.format.rateNum;
+        auto const audioOptions = "{\"maxCommitBatchSizeHint\":" + std::to_string(commit) + "}";
+        mxlCreateFlowWriter(impl_->instance, audioDef.c_str(), audioOptions.c_str(), &writer.audio, nullptr, &created);
         // An interlaced video's ANC runs at the field rate (MXL does not double a data flow).
         auto ancDef = std::string("{\"id\":\"") + ids.dataFlow(channel.index, cfg.format.token()) + "\",\"format\":\"urn:x-nmos:format:data\",\"label\":\"" +
                       channel.label + "\",\"tags\":{\"urn:x-nmos:tag:grouphint/v1.0\":[\"" + channel.label +
                       ":Data\"]},\"media_type\":\"video/smpte291\",\"grain_rate\":{\"numerator\":" +
                       std::to_string(cfg.format.rateNum * (cfg.format.interlaced ? 2 : 1)) + ",\"denominator\":" + std::to_string(cfg.format.rateDen) + "}}";
         mxlCreateFlowWriter(impl_->instance, ancDef.c_str(), "{}", &writer.anc, nullptr, &created);
+        flowsOpen = flowsOpen && writer.video != nullptr && writer.audio != nullptr && writer.anc != nullptr;
         impl_->writers.push_back(writer);
+    }
+    engine_.health().outputFlows = flowsOpen;
+    if (!flowsOpen)
+    {
+        logError("mxl_output_flows_failed", {{"dir", cfg.outputDomainDir}});
     }
     active_ = true;
     run_ = true;
@@ -364,6 +416,10 @@ void MxlBridge::readInput(int camera, int phase)
     {
         std::string domainId;
         std::string flowId;
+        std::string path;           // the domain's directory
+        ino_t inode = 0;            // the flow's data file when it was opened
+        bool delivered = false;     // something was read from it
+        std::uint64_t signalNs = 0; // when it was opened, checked or last read
         mxlInstance instance = nullptr;
         mxlFlowReader reader = nullptr;
         std::uint64_t next = 0;
@@ -391,25 +447,83 @@ void MxlBridge::readInput(int camera, int phase)
         }
         open = Input{};
     };
+    // A flow that MXL reported as invalid before it delivered anything (files another tool copied): the same
+    // files are opened again after 2 s only, a new file at once.
+    struct Refused
+    {
+        std::string path, flowId;
+        ino_t inode = 0;
+        std::uint64_t atNs = 0;
+        std::uint64_t lookedNs = 0; // for a live copy
+    };
+    auto closeInvalid = [&](Input& open, Refused& refused, bool pinned) {
+        refused = open.delivered ? Refused{} : Refused{open.path, open.flowId, open.inode, mxlGetTime(), 0};
+        close(open, pinned);
+    };
     // Opens the reader for `route` unless it is open already; false when the flow cannot be read yet.
-    auto attach = [&](Input& open, Route const& route, bool pinned) -> bool {
+    // While an open flow delivers nothing for 1 s, a live copy is looked for once a second.
+    auto attach = [&](Input& open, Refused& refused, Route const& route, bool pinned) -> bool {
+        std::optional<DomainInfo> domain;
         if (open.reader != nullptr && open.domainId == route.domainId && open.flowId == route.flowId)
         {
-            return true;
+            if (mxlGetTime() < open.signalNs + 1000000000ull)
+            {
+                return true;
+            }
+            open.signalNs = mxlGetTime();
+            domain = findLiveCopy(cfg.scanPath, route.domainId, route.flowId, open.path);
+            if (!domain)
+            {
+                return true;
+            }
+            logInfo("input_flow_moved", {{"camera", std::to_string(camera)}, {"flow", route.flowId}, {"path", domain->path}});
+        }
+        else
+        {
+            domain = resolveDomain(cfg.scanPath, route.domainId, route.flowId);
+            if (domain && domain->path == refused.path && route.flowId == refused.flowId && mxlGetTime() < refused.atNs + 2000000000ull &&
+                flowInode(domain->path, route.flowId) == refused.inode)
+            {
+                if (mxlGetTime() < refused.lookedNs + 1000000000ull)
+                {
+                    return false;
+                }
+                refused.lookedNs = mxlGetTime();
+                domain = findLiveCopy(cfg.scanPath, route.domainId, route.flowId, domain->path);
+                if (!domain)
+                {
+                    return false;
+                }
+            }
         }
         close(open, pinned);
-        auto const domain = resolveDomain(cfg.scanPath, route.domainId);
-        if (domain)
-        {
-            open.instance = mxlCreateInstance(domain->path.c_str(), nullptr);
-        }
-        if (open.instance == nullptr || mxlCreateFlowReader(open.instance, route.flowId.c_str(), nullptr, &open.reader) != MXL_STATUS_OK)
-        {
+        ino_t inode = 0;
+        auto const openIn = [&] {
+            inode = domain ? flowInode(domain->path, route.flowId) : 0;
+            open.instance = domain ? mxlCreateInstance(domain->path.c_str(), nullptr) : nullptr;
+            if (open.instance != nullptr && mxlCreateFlowReader(open.instance, route.flowId.c_str(), nullptr, &open.reader) == MXL_STATUS_OK)
+            {
+                return true;
+            }
+            open.reader = nullptr;
             close(open, pinned);
             return false;
+        };
+        if (!openIn())
+        {
+            // What a dead flow left can also be a directory that no longer opens.
+            domain = domain ? findLiveCopy(cfg.scanPath, route.domainId, route.flowId, domain->path) : std::nullopt;
+            if (!openIn())
+            {
+                return false;
+            }
         }
         open.domainId = route.domainId;
         open.flowId = route.flowId;
+        open.path = domain->path;
+        open.inode = inode;
+        engine_.metrics().inc("input_flow_opens_total", {{"camera", std::to_string(camera)}, {"kind", &open == &input ? "video" : "audio"}});
+        open.signalNs = mxlGetTime();
         return true;
     };
     // Phase 1 also reads the camera's audio: the samples of each video grain's frame time are
@@ -417,6 +531,7 @@ void MxlBridge::readInput(int camera, int phase)
     bool const withAudio = phase == 1 && camera >= 1 && camera <= static_cast<int>(cfg.cameras.size()) &&
                            cfg.cameras[static_cast<std::size_t>(camera - 1)].audio;
     Input audio;
+    Refused refusedAudio, refusedVideo;
     std::string audioState;
     // A writer may commit a frame's audio a little after its video: wait up to one frame for
     // it. After three misses in a row, wait once every 50 frames only, so a stalled audio flow
@@ -426,6 +541,9 @@ void MxlBridge::readInput(int camera, int phase)
     // Why the last audio read gave no samples: "" (it did), "off" (not routed, or not 48 kHz),
     // "flow_missing" or "no_samples".
     std::string audioProblem;
+    // An audio flow that is not 48 kHz: its route and when it was checked. It is checked again once a second.
+    std::string audioRefused;
+    std::uint64_t audioRefusedAtNs = 0;
     auto audioRoute = [&](Route const& route, std::string const& state) {
         if (state != audioState)
         {
@@ -441,27 +559,40 @@ void MxlBridge::readInput(int camera, int phase)
             close(audio, false);
             audioState.clear();
             audioMisses = 0;
+            audioRefused.clear();
             return {};
         }
-        bool const reopened = audio.reader == nullptr || audio.domainId != route.domainId || audio.flowId != route.flowId;
-        if (!attach(audio, route, false))
+        auto const flowKey = route.domainId + "/" + route.flowId;
+        if (flowKey == audioRefused && mxlGetTime() < audioRefusedAtNs + 1000000000ull)
+        {
+            return {};
+        }
+        auto const before = audio.path;
+        bool const same = audio.domainId == route.domainId && audio.flowId == route.flowId;
+        if (!attach(audio, refusedAudio, route, false))
         {
             audioRoute(route, "waiting");
             audioProblem = "flow_missing";
             return {};
         }
-        if (reopened)
+        if (!same || audio.path != before)
         {
             audioMisses = 0;
             mxlFlowConfigInfo info{};
             if (mxlFlowReaderGetConfigInfo(audio.reader, &info) != MXL_STATUS_OK || info.common.grainRate.numerator != 48000 ||
                 info.common.grainRate.denominator != 1 || info.continuous.channelCount == 0)
             {
-                logWarn("mxl_audio_unsupported", {{"camera", std::to_string(camera)}, {"flow", route.flowId}, {"reason", "needs 48 kHz float32 audio"}});
+                if (flowKey != audioRefused)
+                {
+                    logWarn("mxl_audio_unsupported", {{"camera", std::to_string(camera)}, {"flow", route.flowId}, {"reason", "needs 48 kHz float32 audio"}});
+                }
+                audioRefused = flowKey;
+                audioRefusedAtNs = mxlGetTime();
                 close(audio, false);
                 audioRoute(route, "unsupported");
                 return {};
             }
+            audioRefused.clear();
         }
         auto const first = audioSamplesUntil(index, cfg.format.rateNum, cfg.format.rateDen, 48000);
         auto const end = audioSamplesUntil(index + 1, cfg.format.rateNum, cfg.format.rateDen, 48000);
@@ -479,11 +610,13 @@ void MxlBridge::readInput(int camera, int phase)
             if (status == MXL_ERR_FLOW_INVALID)
             {
                 // Removed or created again (its writer restarted): open it again with the next frame.
-                close(audio, false);
+                closeInvalid(audio, refusedAudio, false);
             }
             return {};
         }
         audioMisses = 0;
+        audio.delivered = true;
+        audio.signalNs = mxlGetTime();
         std::vector<float> pcm(count * 2, 0.f);
         for (std::size_t channel = 0; channel < 2; ++channel)
         {
@@ -511,6 +644,7 @@ void MxlBridge::readInput(int camera, int phase)
             audioWatch.reset();
             return;
         }
+        engine_.metrics().inc("record_audio_missing_total", {{"camera", std::to_string(camera)}}, samples ? 0 : 1);
         std::uint64_t gap = 0;
         auto const change = audioWatch.frame(samples, &gap);
         if (change == AudioWatch::Change::Stopped)
@@ -525,6 +659,12 @@ void MxlBridge::readInput(int camera, int phase)
     // Logs once when the camera input stops (InputWatch) and again when it resumes.
     InputWatch watch{static_cast<std::uint64_t>(cfg.inputStallS * 1e9)};
     LogFields const where{{"camera", std::to_string(camera)}, {"phase", std::to_string(phase)}};
+    // A grain that is invalid or never completed: not recorded, counted.
+    auto skip = [&] {
+        ++watch.skipped;
+        engine_.metrics().inc("record_invalid_total", {{"camera", std::to_string(camera)}});
+    };
+    engine_.metrics().inc("record_invalid_total", {{"camera", std::to_string(camera)}}, 0);
     auto stalled = [&](bool open) {
         if (watch.idle(mxlGetTime()))
         {
@@ -536,7 +676,7 @@ void MxlBridge::readInput(int camera, int phase)
     // A flow that cannot be recorded (an interlaced one): its route ("<domain>/<flow>") and when it was
     // checked. It is not read; it is checked again once a second, so a writer that makes it again as
     // progressive is recorded.
-    std::string unsupportedFlow;
+    std::string unsupportedFlow, unsupportedReason;
     std::uint64_t unsupportedAtNs = 0;
     // Reads (and encodes) every grain due since the last call; false when nothing was read.
     auto step = [&]() -> bool {
@@ -554,14 +694,15 @@ void MxlBridge::readInput(int camera, int phase)
             return false;
         }
         watch.connect(mxlGetTime());
-        bool const opening = input.reader == nullptr || input.domainId != route.domainId || input.flowId != route.flowId;
-        if (!attach(input, route, true))
+        auto const before = input.path;
+        bool const same = input.domainId == route.domainId && input.flowId == route.flowId;
+        if (!attach(input, refusedVideo, route, true))
         {
             engine_.setRouteState(camera, phase, true, route, "waiting");
             stalled(false);
             return false;
         }
-        if (opening)
+        if (!same || input.path != before)
         {
             auto const mode = videoInputMode(readFlowDef(input.instance, route.flowId), cfg.format);
             auto const& reason = mode.unsupported;
@@ -569,7 +710,7 @@ void MxlBridge::readInput(int camera, int phase)
             input.frame.assign(mode.interlaced ? v210Size(cfg.format.width, cfg.format.height) : 0, 0);
             if (!reason.empty())
             {
-                if (flowKey != unsupportedFlow)
+                if (flowKey != unsupportedFlow || reason != unsupportedReason)
                 {
                     auto fields = where;
                     fields.emplace_back("flow", route.flowId);
@@ -578,6 +719,7 @@ void MxlBridge::readInput(int camera, int phase)
                     engine_.metrics().inc("record_unsupported_total", {{"camera", std::to_string(camera)}, {"reason", reason}});
                 }
                 unsupportedFlow = flowKey;
+                unsupportedReason = reason;
                 unsupportedAtNs = mxlGetTime();
                 close(input, true);
                 watch = InputWatch{watch.timeoutNs};
@@ -649,7 +791,7 @@ void MxlBridge::readInput(int camera, int phase)
                 if (mxlFlowReaderGetRuntimeInfo(input.reader, &runtime) == MXL_STATUS_OK && runtime.headIndex > grain &&
                     mxlFlowReaderGetGrainNonBlocking(input.reader, grain, &info, &payload) == MXL_ERR_OUT_OF_RANGE_TOO_EARLY)
                 {
-                    ++watch.skipped;
+                    skip();
                     continue;
                 }
                 input.wait.wait(mxlGetTime());
@@ -657,11 +799,13 @@ void MxlBridge::readInput(int camera, int phase)
             }
             if (status != MXL_STATUS_OK)
             {
-                close(input, true);
+                closeInvalid(input, refusedVideo, true);
                 engine_.setRouteState(camera, phase, true, route, "waiting");
                 break;
             }
             input.wait.read();
+            input.delivered = true;
+            input.signalNs = mxlGetTime();
             if (valid)
             {
                 if (withAudio)
@@ -690,7 +834,7 @@ void MxlBridge::readInput(int camera, int phase)
             }
             else
             {
-                ++watch.skipped;
+                skip();
             }
         }
         if (!read)

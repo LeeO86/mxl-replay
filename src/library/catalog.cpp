@@ -1,5 +1,7 @@
 #include "library/catalog.hpp"
 
+#include "util/logging.hpp"
+
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -18,6 +20,15 @@ void exec(sqlite3* db, char const* sql)
         std::string message = err != nullptr ? err : "sqlite error";
         sqlite3_free(err);
         throw std::runtime_error(message);
+    }
+}
+
+// Runs a statement that changes the catalog. A full disk must not go unseen: the change is lost.
+void write(sqlite3_stmt* stmt)
+{
+    if (sqlite3_step(stmt) != SQLITE_DONE)
+    {
+        logError("catalog_write_failed", {{"error", sqlite3_errmsg(sqlite3_db_handle(stmt))}});
     }
 }
 } // namespace
@@ -108,7 +119,7 @@ void Catalog::upsertClip(ClipRef const& clip)
     sqlite3_bind_text(stmt, 11, endActionName(clip.end), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 12, clip.groupId.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int(stmt, 13, clip.library ? 1 : 0);
-    sqlite3_step(stmt);
+    write(stmt);
     sqlite3_finalize(stmt);
 }
 
@@ -117,7 +128,7 @@ void Catalog::deleteClip(std::string const& id)
     sqlite3_stmt* stmt = nullptr;
     sqlite3_prepare_v2(db_, "DELETE FROM clips WHERE id=?", -1, &stmt, nullptr);
     sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_step(stmt);
+    write(stmt);
     sqlite3_finalize(stmt);
 }
 
@@ -194,11 +205,11 @@ void Catalog::upsertPlaylist(Playlist const& playlist)
     sqlite3_bind_double(stmt, 8, playlist.aux.duckDb);
     sqlite3_bind_int(stmt, 9, playlist.aux.attackMs);
     sqlite3_bind_int(stmt, 10, playlist.aux.releaseMs);
-    sqlite3_step(stmt);
+    write(stmt);
     sqlite3_finalize(stmt);
     sqlite3_prepare_v2(db_, "DELETE FROM playlist_entries WHERE playlist=?", -1, &stmt, nullptr);
     sqlite3_bind_text(stmt, 1, playlist.id.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_step(stmt);
+    write(stmt);
     sqlite3_finalize(stmt);
     sqlite3_prepare_v2(db_, "INSERT INTO playlist_entries (playlist,position,clip_id,speed,end_action,auto_advance,transition,transition_frames,audio_frames,own_audio) "
         "VALUES (?,?,?,?,?,?,?,?,?,?)", -1, &stmt, nullptr);
@@ -217,7 +228,7 @@ void Catalog::upsertPlaylist(Playlist const& playlist)
         sqlite3_bind_int(stmt, 8, entry.transitionFrames);
         sqlite3_bind_int(stmt, 9, entry.audioFrames);
         sqlite3_bind_int(stmt, 10, entry.ownAudio ? 1 : 0);
-        sqlite3_step(stmt);
+        write(stmt);
     }
     sqlite3_finalize(stmt);
 }
@@ -227,11 +238,11 @@ void Catalog::deletePlaylist(std::string const& id)
     sqlite3_stmt* stmt = nullptr;
     sqlite3_prepare_v2(db_, "DELETE FROM playlists WHERE id=?", -1, &stmt, nullptr);
     sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_step(stmt);
+    write(stmt);
     sqlite3_finalize(stmt);
     sqlite3_prepare_v2(db_, "DELETE FROM playlist_entries WHERE playlist=?", -1, &stmt, nullptr);
     sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_step(stmt);
+    write(stmt);
     sqlite3_finalize(stmt);
 }
 
@@ -293,7 +304,7 @@ void Catalog::upsertAudioItem(AudioItem const& item)
     sqlite3_bind_text(stmt, 2, item.name.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(stmt, 3, item.samples);
     sqlite3_bind_int64(stmt, 4, static_cast<sqlite3_int64>(item.createdNs));
-    sqlite3_step(stmt);
+    write(stmt);
     sqlite3_finalize(stmt);
 }
 
@@ -302,7 +313,7 @@ void Catalog::deleteAudioItem(std::string const& id)
     sqlite3_stmt* stmt = nullptr;
     sqlite3_prepare_v2(db_, "DELETE FROM audio_items WHERE id=?", -1, &stmt, nullptr);
     sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_step(stmt);
+    write(stmt);
     sqlite3_finalize(stmt);
 }
 
@@ -343,7 +354,7 @@ void Catalog::setState(std::string const& key, std::string const& value)
     sqlite3_prepare_v2(db_, "INSERT INTO state (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", -1, &stmt, nullptr);
     sqlite3_bind_text(stmt, 1, key.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 2, value.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_step(stmt);
+    write(stmt);
     sqlite3_finalize(stmt);
 }
 

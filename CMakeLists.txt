@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(mxl-replay VERSION 1.8.7 LANGUAGES CXX)
+project(mxl-replay VERSION 1.10.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -141,6 +141,15 @@ if(REPLAY_WITH_NMOS)
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED ON
         COMPILE_OPTIONS "-w")
+endif()
+
+if(mxl_FOUND AND REPLAY_BUILD_TESTS)
+    # A test source and a test reader for tests/integration/inputs.py; not in the image.
+    foreach(tool writer probe)
+        add_executable(mxl-replay-flow-${tool} tests/tools/flow_${tool}.cpp)
+        target_link_libraries(mxl-replay-flow-${tool} PRIVATE mxl::mxl)
+        target_compile_features(mxl-replay-flow-${tool} PRIVATE cxx_std_20)
+    endforeach()
 endif()
 
 add_executable(mxl-replay-harness tests/harness/harness.cpp)

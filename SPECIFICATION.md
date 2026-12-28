@@ -5,7 +5,7 @@ Repository: `LeeO86/mxl-replay` (name can still change)
 License: **GPL-3.0-or-later** (this repo reuses the algorithm of Futatabi, part of Nageru, GPL-3.0-or-later)
 Aligns with: `LeeO86/mxl-decklink`, `LeeO86/mxl-st2110-gateway`, `LeeO86/mxl-fabrics-agent`,
 `LeeO86/mxl-multiviewer`, `LeeO86/mxl-webrtc-monitor`, `LeeO86/mxl-test-player`,
-`LeeO86/mxl-srt-gateway`, `LeeO86/mxl-color-corrector`, the (private) platform repository
+`LeeO86/mxl-srt-gateway`, `LeeO86/mxl-color-corrector`
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119.
 
@@ -103,7 +103,7 @@ of sequences beyond playlists, compressed outputs, HDR.
   Clips, positions, jog and slow motion therefore work on frames. A progressive flow at
   the house frame rate is recorded too. Bottom field first is refused (as on the other
   LeeO86 functions). The video receivers' caps (BCP-004-01) say `interlace_mode`
-  `progressive`, and in an interlaced house also `interlaced_tff`, with `grain_rate`,
+  `progressive` (in an interlaced house also `interlaced_tff`), with `grain_rate`,
   `frame_width` and `frame_height` limited to the house's.
 - Shared convention compliance (the convention's table lives in mxl-multiviewer): replay
   is a reader and a writer of interlaced video, **tff only** (1.8.0): it weaves
@@ -113,10 +113,14 @@ of sequences beyond playlists, compressed outputs, HDR.
   once per flow, and the flow is checked again once a second (a writer that makes it again
   in a recordable format is recorded). Reasons: `interlaced` (an interlaced flow in a
   progressive house, 1.7.1, or `interlaced_psf`), `interlaced_bff` (bottom field first),
-  `interlaced_rate` (an interlaced flow at another frame rate than the house's), and in an
-  interlaced house `rate` (a progressive flow at another rate) and `raster` (another
-  `frame_width` or `frame_height`). A progressive house does not check rate or raster yet
-  (nor does a native HFR camera): a separate change.
+  `interlaced_rate` (an interlaced flow at another frame rate than the house's), `rate` (a
+  progressive flow at another rate) and `raster` (another `frame_width` or `frame_height`).
+  A progressive house checks rate and raster like an interlaced one.
+- Two domain directories can have the same id (a mirror and its origin): the one that has the
+  flow is read, the origin when both have it. While a flow delivers nothing for 1 s, another
+  domain with that id is looked for once a second, and taken when the flow is alive there (its
+  newest grain or sample is under 500 ms old). Files that MXL reports as invalid before anything
+  was read from them (copied by another tool) are opened again after 2 s, a new file at once.
 - A connected input that records nothing for `REPLAY_INPUT_STALL_S` (its writer
   stopped, the flow was removed, a fabrics mirror lost its link) logs
   `recording_stopped` once (camera, phase, reason). Recording resumes by itself when
@@ -136,8 +140,10 @@ of sequences beyond playlists, compressed outputs, HDR.
 ### 4.2 High frame rate inputs
 
 - **Native HFR**: a video flow whose grain rate is above the house rate (e.g.
-  100, 120, 150, 200 fps). Recorded as is; the camera's HFR factor is
-  `flow rate / house rate`.
+  100, 120, 150, 200 fps), recorded as is; the camera's HFR factor is
+  `flow rate / house rate`. **Not implemented for MXL inputs**: the reader addresses grains
+  by the house's frame number, so such a flow was never recorded; it is refused with the
+  reason `rate` (§4.1). Phased HFR works.
 - **Phased HFR**: a camera configured as a **phase group** of N video receivers
   (N = 2…4; e.g. 3 × 1080p50 = 150 fps from an HFR camera's 3G-SDI phase outputs,
   arriving via mxl-decklink or mxl-st2110-gateway). Configuration: number of phases,
@@ -185,8 +191,7 @@ of sequences beyond playlists, compressed outputs, HDR.
   Each is one video sender, one audio sender and one ANC (timecode) sender, grouped,
   writing into the replay's own domain (stable ID, never a mirror domain).
 - Output format = house format (`REPLAY_FORMAT`, default 1080p50); all channels and
-  inputs use the same raster. Inputs with another raster are scaled on decode
-  (bilinear/bicubic on GPU), and this is shown as a warning.
+  inputs use the same raster. An input with another raster is refused (`raster`, §4.1).
 - Interlaced house formats (1.8.0): `1080i25` and `1080i2997`, 1920×1080 only (the number is the frame rate,
   as in mxl-test-player's `PLAYER_FORMAT`; `1080i29.97` and a `tff` suffix are accepted,
   `bff` is refused). The engine works at the frame rate; each output frame is written as two
@@ -294,7 +299,9 @@ Per channel (and stored per clip), `motion_mode`:
 - Above 100 %: `mute` or `stretch`.
 - A channel that stands still (paused, cued, ended with *freeze* or *black*, speed 0) is
   silent in every mode: its audio fades out over 2 frames and fades in over 2 frames when
-  it plays or goes live (1.5.0; it repeated the frame's samples before). Live is unchanged.
+  it plays or goes live (1.5.0; it repeated the frame's samples before).
+- A live channel, or a play position, more than 3 frames away from anything recorded is silent
+  too (the camera is gone, or a gap in the recording). The picture is the nearest recorded one.
 - Audio comes from the camera being played (angle switch switches audio), or from a
   fixed "atmos" camera (configurable per channel).
 - **Playlist transitions** (1.6.0, §7): a transition into an entry crossfades the two entries'
@@ -537,8 +544,13 @@ WebRTC mode of §8.6 only the clip thumbnails, and `/api/v1/preview/map`); the
 status carries the timecodes the UI shows (§5.5), formatted by the server.
 `/livez`, `/readyz`, `/statusz`, `/metrics` on `WEB_PORT`. HTTP starts before the
 retained segments are indexed: `/livez` answers at once, while `/readyz` and the API stay
-503 until the index is built and, when a registry address is set, until the node is
-visible on the Query API.
+503 until the index is built. `/readyz` then says `no_output_flows` until every channel's
+flows are open and, when a registry address is set, `registering` until the Query API has
+listed the node once since the start. A registry that is lost later does not take readiness
+away: the body has `nmos_registered` (asked every 5 s, not in the request), as the metric
+`nmos_registered`. It never waits for camera inputs. The body also has `timing_trusted`:
+false (and `timing_untrusted` in the log) when the kernel's TAI offset is not 37 s; the
+start goes on.
 `GET /api/v1/config/export` and `POST /api/v1/config/import` exchange one JSON
 document. There are no secret settings.
 
@@ -566,7 +578,7 @@ document. There are no secret settings.
     one `MediaStream`, cropped to its tile in every browser: a box with the tile's aspect
     ratio and `overflow: hidden`, the video in it scaled and moved by a CSS transform
     (CSS `object-view-box` crops only in Chrome and Edge).
-- **Preview contract** (platform §11.5 / D-185, as mxl-webrtc-monitor 1.3.0):
+- **Preview contract** (as mxl-webrtc-monitor 1.3.0):
   - `PREVIEW_PUBLISH_URL` (`rtsp://` or `rtsps://` base, no path or credentials): set,
     the mosaic is published there (RTSP over TCP) and no MediaMTX is started; empty, the
     image's MediaMTX runs as a supervised child (restarted 1 s after it exits, doubling to
@@ -658,7 +670,7 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
 - Inputs: per camera video + audio receivers; phase groups: N video receivers + one
   audio receiver, grouped (`<camera>:Video Phase k`). Video receivers' caps:
   `interlace_mode` `progressive`, in an interlaced house also `interlaced_tff` (§4.1).
-  In an interlaced house the caps also limit `grain_rate`, `frame_width` and
+  The caps also limit `grain_rate`, `frame_width` and
   `frame_height` to the house's. The video flows say `interlaced_tff` at the frame rate and the
   data flows and sources the field rate (§5.5).
 - Outputs: per channel video, audio and data (`video/smpte291`) senders with Sources
@@ -706,12 +718,17 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
 | `CH<n>_PLAY_ON_TALLY` | true |
 | `CH<n>_IDLE_PLAYLIST` | empty (none; §7) |
 
-Metrics (prefix `mxl_replay_`): per camera `record_fps`, `record_dropped_total`
+Metrics (prefix `mxl_replay_`): `info{version,mxl_revision,backend}`, `timing_trusted`, `nmos_registered`
+(with a registry); per camera `record_fps`, `record_dropped_total`
 (grains the source wrote that were not recorded; grains it never wrote, before it
 started or while it stopped, do not count),
-`storage_write_failed_total` (frames lost to a full disk or an I/O error),
+`storage_write_failed_total` (frames lost to a full disk or an I/O error), `storage_write_failing`
+(1 while they are lost; `write_error` per camera in the status),
 `phase_missing_total`, `record_unsupported_total{camera,reason}` (a routed flow that
-cannot be recorded, once per flow: `interlaced`, 1.7.1; `interlaced_bff`, `interlaced_rate`, `rate`, `raster`, 1.8.0), `buffer_seconds`, `jpeg_encode_seconds`,
+cannot be recorded, once per flow: `interlaced`, 1.7.1; `interlaced_bff`, `interlaced_rate`, `rate`, `raster`, 1.8.0),
+`record_invalid_total` (grains that are invalid or were never completed: not recorded),
+`record_audio_missing_total` (frames stored without audio although an audio flow is connected),
+`input_flow_opens_total{camera,kind}` (how often a flow was opened), `buffer_seconds`, `jpeg_encode_seconds`,
 `record_last_frame_age_seconds` (since the newest recorded frame, counted from the
 process start at most; also `last_frame_age_s` per camera in the status); per channel
 `channel_state`, `speed`, `motion_mode` (info), `late_grains_total`,
@@ -739,7 +756,7 @@ Deployment:
   `ofa` module if the Vulkan path needs it — verify and record).
 - Compose demo: registry, two mxl-test-player outputs as "cameras" (motion and
   field-order patterns), the replay, mxl-webrtc-monitor on the channel outputs; and a
-  Kubernetes Deployment that `mxl-poc-platform` can vendor.
+  Kubernetes Deployment that an installation can copy.
 - CI publishes `ghcr.io/leeo86/mxl-replay`: `nightly-dev` and `git-<sha7>` from `main`,
   and `X.Y.Z` / `X.Y` / `X` from a `vX.Y.Z` tag. Labels include
   `org.opencontainers.image.source`, `.revision`, `.licenses`, and `io.dmf.mxl.revision`.
@@ -748,7 +765,7 @@ Deployment:
   own preview mode (§8.6); NVENC needs `video` in `NVIDIA_DRIVER_CAPABILITIES`.
 - Pod network, uid 1000, no `hostIPC`. On SIGTERM: release MXL readers and writers,
   DELETE the node from the registry, and with `MXL_CLEANUP_ON_EXIT=true` remove only
-  the function's own output domain, and stop the own MediaMTX. Exit codes 0, 75
+  the function's own output domain (not while another process writes a flow in it), and stop the own MediaMTX. Exit codes 0, 75
   (including a port that will not bind), 78, 143.
 
 ---

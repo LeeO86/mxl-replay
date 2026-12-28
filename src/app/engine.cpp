@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -933,7 +934,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     // does not move, and its frame's samples repeated every grain are a buzz. Slow motion in `mute` is silent too.
     bool const still = !runtime.liveMode && (!runtime.scheduler.playing || runtime.black || speed <= 0.01);
     // A playlist entry whose own audio is off is silent too (its aux track plays, 1.6.0).
-    bool const silent = still || (!runtime.liveMode && speed < 0.999 && cfg.audio == AudioMode::Mute) || (!runtime.liveMode && !runtime.ownAudio);
+    bool silent = still || (!runtime.liveMode && speed < 0.999 && cfg.audio == AudioMode::Mute) || (!runtime.liveMode && !runtime.ownAudio);
     std::vector<float> pcm(static_cast<std::size_t>(samples) * 2, 0.f);
     if (auto const* ring = ringOf(audioCamera))
     {
@@ -947,6 +948,10 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
             at = runtime.audioNs + house;
         }
         runtime.audioNs = at;
+        // Nothing was recorded there (live with the camera gone, or a gap in the recording): silent, not the
+        // nearest frame's samples every grain.
+        auto const nearest = ring->nearestNs(at);
+        silent = silent || (nearest > at ? nearest - at : at - nearest) > 3 * house;
         lock.unlock();
         auto audio = ring->findNearestAudio(at);
         lock.lock();
@@ -3050,13 +3055,10 @@ void Engine::loadRoutes()
     }
 }
 
-void Engine::saveRoutes() const
+// The content of routes.json (the caller holds mutex_).
+std::string Engine::routesJson() const
 {
-    std::ofstream out(routesPath());
-    if (!out)
-    {
-        return;
-    }
+    std::ostringstream out;
     out << '[';
     bool first = true;
     for (auto const& [key, route] : routes_)
@@ -3079,15 +3081,23 @@ void Engine::saveRoutes() const
             << "\",\"sender_id\":\"" << jsonEscape(route.senderId) << "\",\"state\":\"" << jsonEscape(route.state) << "\"}";
     }
     out << "]\n";
+    return out.str();
 }
 
 void Engine::setRoute(int camera, int phase, bool video, Route route, bool persist)
 {
-    std::lock_guard lock{mutex_};
+    std::lock_guard order{routesFileMutex_};
+    std::unique_lock lock{mutex_};
     routes_[std::to_string(camera) + (video ? "v" : "a") + std::to_string(phase)] = std::move(route);
     if (persist)
     {
-        saveRoutes();
+        auto const text = routesJson();
+        lock.unlock();
+        std::string error;
+        if (!writeFileDurably(routesPath(), text, error))
+        {
+            logError("state_write_failed", {{"error", error}});
+        }
     }
 }
 
@@ -3193,6 +3203,21 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             {
                 merged[key] = value.text;
                 state[key] = value.text;
+            }
+        }
+        // A clip's id is also the name of its folder in the library.
+        for (auto const* list : {"clips", "playlists"})
+        {
+            auto const* items = doc.get(list);
+            for (auto const& item : items != nullptr ? items->items : std::vector<Json>{})
+            {
+                auto const* field = item.get("id");
+                auto const id = field != nullptr ? jsonText(*field).value_or(std::string{}) : std::string{};
+                if (!std::all_of(id.begin(), id.end(), [](unsigned char c) { return std::isalnum(c) != 0 || c == '-' || c == '_'; }))
+                {
+                    result.error = std::string(list) + ": an id may have letters, digits, - and _ only";
+                    return result;
+                }
             }
         }
         auto const loaded = loadConfig({}, {}, merged);
@@ -3522,6 +3547,12 @@ void Engine::updateMetrics(std::chrono::steady_clock::time_point now)
         rateAt_ = now;
     }
     metrics_.set("write_bytes_per_second", {}, writeBps_);
+    metrics_.set("info", {{"version", REPLAY_VERSION}, {"mxl_revision", REPLAY_MXL_REVISION}, {"backend", gpu_ ? "gpu" : "cpu"}}, 1);
+    metrics_.set("timing_trusted", {}, health_.timingTrusted ? 1 : 0);
+    if (config_.nmosEnable && !config_.nmosRegistryAddress.empty())
+    {
+        metrics_.set("nmos_registered", {}, health_.nmosRegistered ? 1 : 0);
+    }
     auto const tai = taiNowNs();
     for (std::size_t i = 0; i < cameras_.size(); ++i)
     {
@@ -3533,6 +3564,8 @@ void Engine::updateMetrics(std::chrono::steady_clock::time_point now)
         metrics_.set("phase_missing_total", labels, static_cast<double>(camera.phaseMissing));
         // Frames lost to a full disk or an I/O error (also part of record_dropped_total).
         metrics_.set("storage_write_failed_total", labels, static_cast<double>(camera.ring.writeFailures()));
+        // 1 while the camera's frames cannot be written (until a write succeeds again).
+        metrics_.set("storage_write_failing", labels, camera.ring.writeError().empty() ? 0 : 1);
         metrics_.set("protected_bytes", labels, static_cast<double>(camera.ring.protectedBytes()));
         metrics_.set("disk_bytes", labels, static_cast<double>(camera.ring.diskBytes()));
     }
@@ -3981,7 +4014,7 @@ std::string Engine::statusJson() const
         auto const newest = camera.ring.newestNs();
         out << ",\"oldest_ns\":" << camera.ring.oldestNs() << ",\"newest_ns\":" << newest << ",\"buffer_hours\":" << cfg.bufferHours
             << ",\"recording\":" << (cfg.record && newest != 0 && newest + 1000000000ull >= now ? "true" : "false")
-            << ",\"last_frame_age_s\":" << lastFrameAge(newest, startedNs_, now)
+            << ",\"last_frame_age_s\":" << lastFrameAge(newest, startedNs_, now) << ",\"write_error\":" << jsonString(camera.ring.writeError())
             << ",\"audio_record\":" << (cfg.audio ? "true" : "false") << ",\"video_states\":[";
         for (int phase = 1; phase <= cfg.phases; ++phase)
         {

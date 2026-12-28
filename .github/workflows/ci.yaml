@@ -106,6 +106,9 @@ jobs:
           chmod +x tests/integration/replay.sh
           tests/integration/replay.sh build/mxl-replay
 
+      - name: Integration (readiness and NMOS state)
+        run: python3 tests/integration/nmos_state.py build/mxl-replay
+
       - name: Integration (state config.json)
         run: |
           chmod +x tests/integration/state_config.sh
@@ -115,6 +118,14 @@ jobs:
         run: |
           chmod +x tests/integration/upload.sh
           tests/integration/upload.sh build/mxl-replay
+
+      - name: Integration (camera inputs)
+        run: python3 tests/integration/inputs.py build/mxl-replay build/mxl-replay-flow-writer build/mxl-replay-flow-probe
+
+      - name: Integration (slow clients)
+        run: |
+          chmod +x tests/integration/slow_client.sh
+          tests/integration/slow_client.sh build/mxl-replay
 
       - name: Integration (WebRTC preview)
         run: |

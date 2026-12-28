@@ -70,6 +70,7 @@ onUnmounted(() => {
     <div v-if="!widget" class="empty">No widget {{ id }}</div>
     <component :is="widget" v-else-if="state.status" v-bind="widgetProps" />
     <div v-else class="empty">{{ state.statusError || (state.indexing ? "Indexing the buffer…" : "Waiting for the replay…") }}</div>
+    <div v-if="state.status && !state.connected" class="widget-error">Live updates lost — reconnecting…</div>
     <div v-if="state.error" class="widget-error" title="Dismiss" @click="state.error = ''">{{ state.error }}</div>
   </div>
 </template>

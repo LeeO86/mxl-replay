@@ -80,6 +80,8 @@ public:
     [[nodiscard]] std::size_t segmentCount() const;
     // Frames that could not be written (full disk or I/O error) since construction.
     [[nodiscard]] std::uint64_t writeFailures() const;
+    // While frames fail to be written: the error (e.g. "No space left on device"); else empty.
+    [[nodiscard]] std::string writeError() const;
 
 private:
     struct Impl;

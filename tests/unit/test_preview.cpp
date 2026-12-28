@@ -102,12 +102,12 @@ TEST_CASE("preview mode: jpeg by default, webrtc with the own or a shared MediaM
     CHECK(own.path == "mxl-replay/mosaic");
     CHECK(own.publishUrl == "rtsp://127.0.0.1:8854/mxl-replay/mosaic");
 
-    auto const sharedConfig = configOf({{"REPLAY_PREVIEW_MODE", "webrtc"}, {"PREVIEW_PUBLISH_URL", "rtsp://mediamtx.mxl:8554/"}, {"PREVIEW_PATH_PREFIX", "/test-all/rp1/"}});
+    auto const sharedConfig = configOf({{"REPLAY_PREVIEW_MODE", "webrtc"}, {"PREVIEW_PUBLISH_URL", "rtsp://mediamtx.mxl:8554/"}, {"PREVIEW_PATH_PREFIX", "/example/replay-1/"}});
     auto const shared = previewPlan(sharedConfig);
     CHECK(shared.webrtc);
     CHECK_FALSE(shared.ownMediamtx);
-    CHECK(shared.publishUrl == "rtsp://mediamtx.mxl:8554/test-all/rp1/mosaic");
-    CHECK(previewWhepUrl(sharedConfig) == "http://10.4.4.4:8689/test-all/rp1/mosaic/whep");
+    CHECK(shared.publishUrl == "rtsp://mediamtx.mxl:8554/example/replay-1/mosaic");
+    CHECK(previewWhepUrl(sharedConfig) == "http://10.4.4.4:8689/example/replay-1/mosaic/whep");
     auto const publicUrls = configOf({{"PREVIEW_WHEP_URL", "https://whep.example/"}, {"PREVIEW_HLS_URL", "https://hls.example"}});
     CHECK(previewWhepUrl(publicUrls) == "https://whep.example/mxl-replay/mosaic/whep");
     CHECK(previewHlsUrl(publicUrls) == "https://hls.example/mxl-replay/mosaic/index.m3u8");
