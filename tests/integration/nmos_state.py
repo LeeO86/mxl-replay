@@ -168,6 +168,17 @@ def main():
             code = "still running after 10 s"
         expect("a second instance on the same NMOS_PORT exits 75", code == 75, code)
 
+        # The replacement of this instance, the other way round: it has the same domain and stops first.
+        def files():
+            return {name: os.stat(f"{root}/replay/{name}").st_ino for name in os.listdir(root + "/replay") if not name.startswith(".")}
+        before = files()
+        env |= dict(NMOS_PORT=str(NMOS + 6), NMOS_SEED="nmos-state", MXL_OUTPUT_DOMAIN_DIR=root + "/replay", MXL_OUTPUT_DOMAIN_ID=OUTPUT_ID,
+                    MXL_CLEANUP_ON_EXIT="true")
+        second = subprocess.Popen([BIN], env=env, stdout=log, stderr=log)
+        expect("a second instance with the same domain is ready", wait_for(lambda: http("/readyz", port=WEB + 6)[0] == 200, 20))
+        stop(second)
+        expect("its stop leaves the domain of the running one", len(before) > 3 and os.path.isdir(root + "/replay") and files() == before, f"{before} -> {files()}")
+
         first = ids()
         expect("exit 143 after SIGTERM", stop(replay) == 143, replay.returncode)
         expect("the output domain is removed", not os.path.exists(root + "/replay"))

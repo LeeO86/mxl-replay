@@ -17,6 +17,8 @@ Contract for MXL media functions: readiness, NMOS, metrics, state files. `docs/c
 - `routes.json` is synced and replaces the old file only when it is complete. On a full volume the old file stays and `state_write_failed` is logged. It is no longer written while the playout waits. A clip, playlist or setting that could not be stored in the catalog is logged as `catalog_write_failed`; before, nothing said so.
 - A widget says "Live updates lost" while its connection is lost.
 - With `MXL_CLEANUP_ON_EXIT` a directory that holds other domains (an MXL root) is never removed, whatever its id.
+- **A stopping replay removed the output domain of its replacement**, when both ran for a moment with the same settings and `MXL_CLEANUP_ON_EXIT=true`. The domain now stays while another process writes a flow in it (`domain_cleanup_skipped`).
+- Flow files that another tool copied (nobody writes them) are opened again every 2 s. Before, the camera opened them about 180 times a second. A new file is taken at once. New metric `mxl_replay_input_flow_opens_total{camera,kind}`.
 - The audio writers tell MXL their real commit size.
 - `/widgets` answers other methods than GET with 405 and `Allow: GET` (was 404).
 - A version tag now creates the GitHub release with the notes, the image digest and the deploy files. The manifest must name the image of the tag.

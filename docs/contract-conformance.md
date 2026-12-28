@@ -2,7 +2,7 @@
 
 How mxl-replay meets the contract for MXL media functions. Status: met, gap, or not applicable. "Tested with the image" and "by hand" mean: not in CI. A SHOULD that is not met is a gap too, or is named in the text.
 
-133 met, 22 gaps, 34 not applicable.
+132 met, 23 gaps, 34 not applicable.
 
 | Id | Status | Evidence |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ How mxl-replay meets the contract for MXL media functions. Status: met, gap, or 
 | MXL-9 | gap | `MXL_HISTORY_DURATION` works. SHOULD: the default is 2 s, not 200 ms. |
 | MXL-10 | met | README "What an instance writes and needs". |
 | MXL-11 | met | One commit per frame, the hint is the same number (960 at 50p; 1601 at 29.97, where commits are 1601 and 1602). `src/mxl/io.cpp`. |
-| MXL-12 | met | `tests/integration/inputs.py`: the source is stopped, removed, replaced or moved in 16 ways; new picture and new sound within 3 s. A live channel keeps the last picture while the camera is away (silent); the status and `recording_stopped` say that nothing is recorded. |
+| MXL-12 | met | `tests/integration/inputs.py`: the source is stopped, removed, replaced or moved in 19 ways; new picture and new sound within 3 s. A live channel keeps the last picture while the camera is away (silent); the status and `recording_stopped` say that nothing is recorded. Copied flow files that nobody writes are opened again every 2 s. |
 | MXL-13 | met | `record_dropped_total`, `record_invalid_total`, `record_audio_missing_total` per camera. |
 | MXL-14 | gap | SHOULD: the readers wait for each grain, there is no setting for a read delay. `REPLAY_LIVE_DELAY_FRAMES` delays the live output. |
 | MXL-15 | met | Commit in `docker/Dockerfile` and `.github/workflows/ci.yaml`. |
@@ -80,11 +80,11 @@ How mxl-replay meets the contract for MXL media functions. Status: met, gap, or 
 | HLT-1 | met | `tests/unit/test_replay.cpp` "engine answers livez while the buffer is indexed". |
 | HLT-2 | met | `tests/integration/nmos_state.py`, `tests/unit/test_replay.cpp` "readyz waits for the first registration, a registry lost later keeps it". "Registered" means that the Query API has listed the node; after an unclean end this can still be the old record. |
 | HLT-3 | met | Inputs are not part of it. |
-| HLT-4 | met | `tests/integration/slow_client.sh`: under 100 ms with stalled clients. Not measured under full GPU load. |
+| HLT-4 | gap | Web port: under 100 ms with stalled clients (`tests/integration/slow_client.sh`). The NMOS port (nmos-cpp) has no limit on idle connections and shares the file handles of the process. Not measured under full GPU load. |
 | HLT-5 | met | `tests/unit/test_replay.cpp` "engine answers livez while the buffer is indexed". |
 | HLT-6 | met | README "Exit codes"; 75, 78 and 143 tested with the image. |
 | SHD-1 | met | 143 after 3.5 s, tested with the image; the domain is removed; the node is deleted (`tests/integration/replay.sh`). |
-| SHD-2 | met | `tests/unit/test_replay.cpp` "output domain is created once and only removed when the id matches". |
+| SHD-2 | met | `tests/unit/test_replay.cpp` "output domain is created once and only removed when the id matches"; not while another instance writes in it, `tests/integration/nmos_state.py`. |
 | SHD-3 | met | Work still running after `SHUTDOWN_TIMEOUT_S` is abandoned; MediaMTX is stopped. |
 | SHD-4 | met | 7.9 s with a dead registry, tested with the image. |
 | SHD-5 | met | SIGKILL and start with the domain left behind: ready again after 0.3 s, clips kept (by hand, small buffer). |

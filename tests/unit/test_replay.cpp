@@ -24,8 +24,10 @@
 #include "util/uuid.hpp"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <sqlite3.h>
 #include <netinet/in.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -1305,6 +1307,13 @@ TEST_CASE("output domain is created once and only removed when the id matches")
     CHECK_FALSE(removeOwnDomain(dir.string(), "11111111-1111-1111-1111-111111111111", error));
     CHECK(std::filesystem::exists(dir / "camera"));
     std::filesystem::remove_all(dir / "camera");
+    // Another instance writes a flow there (MXL writers lock the data file).
+    std::filesystem::create_directories(dir / "a.mxl-flow");
+    int const writer = ::open((dir / "a.mxl-flow" / "data").c_str(), O_RDWR | O_CREAT, 0644);
+    REQUIRE(::flock(writer, LOCK_SH) == 0);
+    CHECK(removeOwnDomain(dir.string(), "11111111-1111-1111-1111-111111111111", error));
+    CHECK(std::filesystem::exists(dir / "a.mxl-flow" / "data"));
+    ::close(writer);
     CHECK(removeOwnDomain(dir.string(), "11111111-1111-1111-1111-111111111111", error));
     CHECK_FALSE(std::filesystem::exists(dir));
     std::filesystem::remove_all(root);

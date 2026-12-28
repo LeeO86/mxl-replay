@@ -1,5 +1,11 @@
 #include "domain/scan.hpp"
 
+#include "util/logging.hpp"
+
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -163,6 +169,26 @@ DomainResult ensureOutputDomain(std::string const& directory, std::string const&
     return {DomainStatus::Ready, {}};
 }
 
+bool hasActiveWriter(std::string const& directory)
+{
+    std::error_code ec;
+    for (auto const& entry : std::filesystem::directory_iterator(directory, ec))
+    {
+        int const fd = entry.path().extension() == ".mxl-flow" ? ::open((entry.path() / "data").c_str(), O_RDONLY | O_CLOEXEC) : -1;
+        if (fd < 0)
+        {
+            continue;
+        }
+        bool const active = ::flock(fd, LOCK_EX | LOCK_NB) != 0;
+        ::close(fd);
+        if (active)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool removeOwnDomain(std::string const& directory, std::string const& id, std::string& error)
 {
     std::error_code ec;
@@ -190,6 +216,12 @@ bool removeOwnDomain(std::string const& directory, std::string const& id, std::s
             error = "refusing to remove " + directory + ": it contains the domain " + entry.path().filename().string();
             return false;
         }
+    }
+    if (hasActiveWriter(directory))
+    {
+        // The own writers are closed: this instance's replacement, started before it ended, writes here.
+        logWarn("domain_cleanup_skipped", {{"path", directory}, {"reason", "another process writes a flow in it"}});
+        return true;
     }
     std::filesystem::remove_all(directory, ec);
     if (ec)

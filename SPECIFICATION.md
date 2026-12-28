@@ -119,7 +119,8 @@ of sequences beyond playlists, compressed outputs, HDR.
 - Two domain directories can have the same id (a mirror and its origin): the one that has the
   flow is read, the origin when both have it. While a flow delivers nothing for 1 s, another
   domain with that id is looked for once a second, and taken when the flow is alive there (its
-  newest grain or sample is under 500 ms old).
+  newest grain or sample is under 500 ms old). Files that MXL reports as invalid before anything
+  was read from them (copied by another tool) are opened again after 2 s, a new file at once.
 - A connected input that records nothing for `REPLAY_INPUT_STALL_S` (its writer
   stopped, the flow was removed, a fabrics mirror lost its link) logs
   `recording_stopped` once (camera, phase, reason). Recording resumes by itself when
@@ -726,7 +727,8 @@ started or while it stopped, do not count),
 `phase_missing_total`, `record_unsupported_total{camera,reason}` (a routed flow that
 cannot be recorded, once per flow: `interlaced`, 1.7.1; `interlaced_bff`, `interlaced_rate`, `rate`, `raster`, 1.8.0),
 `record_invalid_total` (grains that are invalid or were never completed: not recorded),
-`record_audio_missing_total` (frames stored without audio although an audio flow is connected), `buffer_seconds`, `jpeg_encode_seconds`,
+`record_audio_missing_total` (frames stored without audio although an audio flow is connected),
+`input_flow_opens_total{camera,kind}` (how often a flow was opened), `buffer_seconds`, `jpeg_encode_seconds`,
 `record_last_frame_age_seconds` (since the newest recorded frame, counted from the
 process start at most; also `last_frame_age_s` per camera in the status); per channel
 `channel_state`, `speed`, `motion_mode` (info), `late_grains_total`,
@@ -763,7 +765,7 @@ Deployment:
   own preview mode (§8.6); NVENC needs `video` in `NVIDIA_DRIVER_CAPABILITIES`.
 - Pod network, uid 1000, no `hostIPC`. On SIGTERM: release MXL readers and writers,
   DELETE the node from the registry, and with `MXL_CLEANUP_ON_EXIT=true` remove only
-  the function's own output domain, and stop the own MediaMTX. Exit codes 0, 75
+  the function's own output domain (not while another process writes a flow in it), and stop the own MediaMTX. Exit codes 0, 75
   (including a port that will not bind), 78, 143.
 
 ---

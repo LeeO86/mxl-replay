@@ -14,6 +14,7 @@ Part 4: 1080i25: field order through record, play, slow motion and jog.
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -360,8 +361,63 @@ def broken_copy(writer):
     return NEW_Y
 
 
+def copy(flow):
+    """Replaces a flow's files by a copy that nobody writes."""
+    kept = f"{work}/trash/{time.time_ns()}"
+    shutil.copytree(f"{source}/{flow}.mxl-flow", kept)
+    away(f"{source}/{flow}.mxl-flow")
+    os.rename(kept, f"{source}/{flow}.mxl-flow")
+
+
+def few_opens(kind):
+    """Copied files are invalid at every read: they are opened again every 2 s, not at every try."""
+    labels = f'kind="{kind}"'
+    before = metric("input_flow_opens_total", labels)
+    time.sleep(4)
+    opens = metric("input_flow_opens_total", labels) - before
+    if not 1 <= opens <= 3:
+        raise AssertionError(f"copied {kind} files opened {opens:.0f} times in 4 s")
+
+
+def copied(writer):
+    """Another tool copied the flow's files; then a writer makes the flow again."""
+    end(writer)
+    copy(VIDEO)
+    copy(AUDIO)
+    few_opens("video")
+    gone(2)
+    flows_away()
+    write(y=NEW_Y)
+    if wait_for(lambda: near(luma(), NEW_Y), 1) is None:
+        raise AssertionError("a new flow is not taken at once")
+    return NEW_Y
+
+
+def copied_audio(writer):
+    """The same for the audio flow only: the picture goes on."""
+    end(writer)
+    copy(AUDIO)
+    writer = write(y=NEW_Y, audio=OTHER_VIDEO)
+    few_opens("audio")
+    if not camera()["recording"]:
+        raise AssertionError("the picture stopped")
+    end(writer)
+    write(y=NEW_Y)
+    return NEW_Y
+
+
+def copied_and_live(writer):
+    """Copied files in the first domain, the live flow in the other one with the same id."""
+    make_domain(root + "/cam2", DOMAIN_ID)
+    end(writer)
+    copy(VIDEO)
+    copy(AUDIO)
+    write(y=NEW_Y, domain=root + "/cam2")
+    return NEW_Y
+
+
 CASES = [paused, deleted, replaced, replaced_after_invalid, killed, domain_gone, domain_gone_long, renamed, same_activation, off_on,
-         other_domain, same_domain_id, dead_copy, dead_copy_back, dead_both, broken_copy]
+         other_domain, same_domain_id, dead_copy, dead_copy_back, dead_both, broken_copy, copied, copied_audio, copied_and_live]
 
 
 def sources():
