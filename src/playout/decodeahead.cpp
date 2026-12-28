@@ -114,6 +114,17 @@ void DecodeAhead::give(int slot)
     wake_.notify_one();
 }
 
+bool DecodeAhead::settle(std::chrono::nanoseconds maxWait)
+{
+    std::unique_lock lock{mutex_};
+    return done_.wait_for(lock, maxWait, [&] {
+        return std::all_of(plan_.begin(), plan_.begin() + planCount_, [&](auto const& frame) {
+            int const slot = find(frame);
+            return slot >= 0 && slots_[static_cast<std::size_t>(slot)].state != State::Decoding;
+        });
+    });
+}
+
 void DecodeAhead::run()
 {
     std::unique_lock lock{mutex_};

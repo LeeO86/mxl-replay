@@ -97,16 +97,19 @@ std::vector<DomainInfo> scanDomains(std::string const& root)
     return out;
 }
 
-std::optional<DomainInfo> resolveDomain(std::string const& root, std::string const& id)
+std::optional<DomainInfo> resolveDomain(std::string const& root, std::string const& id, std::string const& flowId)
 {
+    std::optional<DomainInfo> found;
     for (auto const& domain : scanDomains(root))
     {
-        if (domain.id == id)
+        std::error_code ec;
+        if (domain.id == id && std::filesystem::is_directory(std::filesystem::path(domain.path) / (flowId + ".mxl-flow"), ec) &&
+            (!found || (found->mirror && !domain.mirror)))
         {
-            return domain;
+            found = domain;
         }
     }
-    return std::nullopt;
+    return found;
 }
 
 bool isMirrorDomain(std::string const& domainDir)

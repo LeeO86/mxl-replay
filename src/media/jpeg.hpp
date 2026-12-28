@@ -16,6 +16,7 @@ namespace replay
 [[nodiscard]] bool jpegSupports12Bit();
 
 std::vector<std::uint8_t> encodeJpeg422(Frame10 const& frame, int quality);
+// Any size and chroma format of a colour JPEG, as 4:2:2 (an odd width loses its last pixel); false for grey and CMYK.
 bool decodeJpeg422(std::uint8_t const* data, std::size_t size, Frame10& frame);
 // A small picture for the UI: the JPEG decoded at 1/2, 1/4 or 1/8 of its size with libjpeg's DCT
 // scaling (the smallest of them that is still `minWidth` wide or more), into a 4:2:2 frame.
