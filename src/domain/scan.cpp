@@ -1,5 +1,7 @@
 #include "domain/scan.hpp"
 
+#include "util/uuid.hpp"
+
 #include "util/logging.hpp"
 
 #include <fcntl.h>
@@ -92,7 +94,7 @@ std::vector<DomainInfo> scanDomains(std::string const& root)
         auto const body = fileText(def);
         DomainInfo info;
         info.path = entry.path().string();
-        info.id = jsonString(body, "id");
+        info.id = plainUuid(jsonString(body, "id"));
         info.label = jsonString(body, "label");
         info.mirror = jsonBool(body, "x-mxl-fabrics-agent.mirror");
         if (!info.id.empty())
@@ -136,7 +138,7 @@ DomainResult ensureOutputDomain(std::string const& directory, std::string const&
             return {DomainStatus::Mirror, "output domain is a fabrics mirror"};
         }
         auto const existing = jsonString(body, "id");
-        if (existing != id)
+        if (plainUuid(existing) != plainUuid(id))
         {
             return {DomainStatus::Mismatch, "domain_def.json id " + existing + " does not match " + id};
         }

@@ -84,6 +84,11 @@ std::optional<std::string> parseUuid(std::string_view text)
     return formatUuid(*bytes);
 }
 
+std::string plainUuid(std::string const& text)
+{
+    return parseUuid(text).value_or(text);
+}
+
 bool isUuid(std::string_view text)
 {
     return parseBytes(text).has_value();

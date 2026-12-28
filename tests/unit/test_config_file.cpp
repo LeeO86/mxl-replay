@@ -235,6 +235,10 @@ TEST_CASE("yes/no settings and the log level: anything else ends the start and n
     {
         CHECK(problem("LOG_LEVEL", value).empty());
     }
+    for (auto const* value : {"", " ", "info ", " Warn\n"})
+    {
+        CHECK(problem("LOG_LEVEL", value).empty());
+    }
     CHECK(problem("LOG_LEVEL", "verbose").rfind("LOG_LEVEL", 0) == 0);
 }
 
@@ -258,6 +262,16 @@ TEST_CASE("MXL_HISTORY_DURATION_NS and STATE_DIR are second names")
     env["STATE_DIR"] = env["REPLAY_STATE_DIR"];
     env.erase("REPLAY_STATE_DIR");
     CHECK(loadConfig(env, {}).config.stateDir == (dir / "state").string());
+
+    // An empty value is not set, under both names; a slash at the end makes no other directory.
+    CHECK(stateDirectory({{"STATE_DIR", ""}, {"REPLAY_STATE_DIR", "/b"}}, {}) == "/b");
+    CHECK(stateDirectory({{"STATE_DIR", "/a"}, {"REPLAY_STATE_DIR", ""}}, {}) == "/a");
+    CHECK(stateDirectory({{"STATE_DIR", ""}}, {{"REPLAY_STATE_DIR", "/b"}}) == "/b");
+    CHECK(stateDirectory({{"STATE_DIR", "/b/"}, {"REPLAY_STATE_DIR", "/b"}}, {}) == "/b");
+    auto empty = baseEnv(dir);
+    empty["MXL_HISTORY_DURATION_NS"] = "";
+    empty["STATE_DIR"] = "";
+    CHECK(loadConfig(empty, {}).config.historyDurationNs == 2000000000);
 
     // An import with the second name is saved under the own one.
     Engine engine(loadConfig(env, {}).config);

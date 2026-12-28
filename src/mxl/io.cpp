@@ -319,7 +319,9 @@ void MxlBridge::watchSenders()
     std::uint64_t seen = 0;
     while (run_.load())
     {
-        seen = engine_.waitForSenders(seen, std::chrono::milliseconds(applySenders() ? 200 : 1000));
+        bool const open = applySenders();
+        engine_.saveSenders();
+        seen = engine_.waitForSenders(seen, std::chrono::milliseconds(open ? 200 : 1000));
     }
 }
 

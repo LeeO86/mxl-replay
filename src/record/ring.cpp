@@ -1,6 +1,7 @@
 #include "record/ring.hpp"
 
 #include "util/logging.hpp"
+#include "util/storage_wait.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -603,6 +604,7 @@ FrameRing& FrameRing::operator=(FrameRing&&) noexcept = default;
 
 bool FrameRing::push(StoredFrame frame)
 {
+    StorageWait const waiting;
     auto& d = *impl_;
     std::lock_guard writer{d.writeMutex};
     auto const tai = frame.taiNs;
@@ -781,6 +783,7 @@ bool FrameRing::isProtected(std::uint64_t taiNs) const
 
 std::optional<StoredFrame> FrameRing::findNearest(std::uint64_t taiNs) const
 {
+    StorageWait const waiting;
     auto const& d = *impl_;
     std::unique_lock lock{d.mutex};
     auto const it = d.nearest(taiNs);
@@ -855,6 +858,7 @@ bool FrameRing::waitFor(std::uint64_t taiNs, std::chrono::nanoseconds timeout) c
 
 std::vector<float> FrameRing::findNearestAudio(std::uint64_t taiNs) const
 {
+    StorageWait const waiting;
     auto const& d = *impl_;
     std::unique_lock lock{d.mutex};
     auto const it = d.nearest(taiNs);
@@ -868,6 +872,7 @@ std::vector<float> FrameRing::findNearestAudio(std::uint64_t taiNs) const
 
 std::optional<StoredFrame> FrameRing::findAtOrBefore(std::uint64_t taiNs) const
 {
+    StorageWait const waiting;
     auto const& d = *impl_;
     std::unique_lock lock{d.mutex};
     auto const it = d.upper(taiNs);
@@ -880,6 +885,7 @@ std::optional<StoredFrame> FrameRing::findAtOrBefore(std::uint64_t taiNs) const
 
 std::optional<StoredFrame> FrameRing::findAfter(std::uint64_t taiNs) const
 {
+    StorageWait const waiting;
     auto const& d = *impl_;
     std::unique_lock lock{d.mutex};
     auto const it = d.upper(taiNs);
