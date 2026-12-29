@@ -896,8 +896,16 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         std::string problem;
         auto const name = queryValue(request.query, "name");
         auto const begun = std::chrono::steady_clock::now();
-        auto const id = !request.bodyPath.empty() ? engine.uploadFile(request.bodyPath, name, problem)
-                                                  : engine.upload(reinterpret_cast<std::uint8_t const*>(request.body.data()), request.body.size(), name, problem);
+        std::string id;
+        try
+        {
+            id = !request.bodyPath.empty() ? engine.uploadFile(request.bodyPath, name, problem)
+                                           : engine.upload(reinterpret_cast<std::uint8_t const*>(request.body.data()), request.body.size(), name, problem);
+        }
+        catch (NotSavedError const& ex)
+        {
+            return failed(507, ex.what());
+        }
         if (id.empty())
         {
             return problem.rfind(kUploadTooLarge, 0) == 0 ? failed(413, problem.substr(std::strlen(kUploadTooLarge))) : failed(400, problem);
@@ -1272,7 +1280,15 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
 
 HttpResponse handleApi(Engine& engine, HttpRequest const& request, std::string const& indexHtml)
 {
-    auto response = respond(engine, request, indexHtml);
+    HttpResponse response;
+    try
+    {
+        response = respond(engine, request, indexHtml);
+    }
+    catch (NotSavedError const& ex)
+    {
+        response = error(507, ex.what());
+    }
     // A command (cue, play, speed, angle, mode) starts the flows of its next grains now, not at the next grain.
     if (request.method != "GET" && engine.bufferReady())
     {

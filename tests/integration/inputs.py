@@ -213,11 +213,13 @@ def wanted(name):
 
 # Part 1. Each case gets the running writer (OLD_Y) and returns once the source is back, with its luma.
 def gone(seconds):
-    """While the source is away the camera says that it does not record, and the channel is silent."""
+    """While the source is away the camera says that it does not record, the channel is silent and keeps the last picture."""
     time.sleep(2)
     if camera()["recording"] or sound() > 0.05:
         raise AssertionError(f"the source is away for 2 s: recording {camera()['recording']}, sound {sound()}")
     time.sleep(seconds - 2)
+    if not near(luma(), OLD_Y):
+        raise AssertionError(f"the last picture is not kept: luma {luma()} after {seconds} s")
 
 
 def paused(writer):

@@ -236,7 +236,7 @@ TEST_CASE("a 25p upload plays at 50p with each source frame decoded once, not on
     std::filesystem::remove_all(dir);
     auto const loaded = loadConfig({{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
                                        {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
-                                       {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
+                                       {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"NMOS_HOST_ADDRESS", "192.0.2.10"}, {"HOST_ID", "ci"}},
         {});
     {
         Engine engine(loaded.config, loaded.flat);

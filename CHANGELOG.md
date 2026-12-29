@@ -11,6 +11,7 @@ Versions follow [Semantic Versioning](https://semver.org).
 - **A wrong `LOG_LEVEL` ends the start with exit 78**, for example `trace`, `verbose`, `fatal` or `2`. Before, it was taken as `info`. Empty is still `info`, and capital letters and spaces around it do not matter. Yes/no settings already did that; the message now always names the setting, also for `CAM<n>_…` and `CH<n>_…`.
 - **`/livez` answers 503 when a media thread stands still for 10 s**, with the thread in the body and in the log (`media_thread_stalled`). Before, it always said ok. A missing camera, registry, controller or preview never causes it.
 - **No more image tags `X.Y` and `X`.** Use the full version. The old ones stay on 1.10.0 and older.
+- **A change that cannot be saved is answered with 507**, for example when the state volume is full: a clip made, changed, deleted or consolidated, a playlist, an upload, an import. Nothing is changed then, and a failed consolidate removes the files it wrote. An import is stored whole or not at all, with its settings; before, a failed one answered 400 and its settings were in use until the next start. Before, the answer was 201 or 200 and the clip was gone after the next start or at once. A client that only knew 400 and 409 gets a new status.
 
 ### Added
 
@@ -22,6 +23,11 @@ Versions follow [Semantic Versioning](https://semver.org).
 - A release image is only built after all unit and integration tests passed on the tagged commit, and only when the registry says that this version does not exist yet.
 - A recording storage that hangs no longer stops the status, the metrics and `/livez` (free space and the UI's camera pictures and clip thumbnails are read by threads of their own), and is no reason for a 503 of `/livez`. These pictures answer 503 meanwhile. An upload, an export or a consolidate sent while the storage hangs still waits for it, and the web server with it.
 - Domain and flow ids are compared as UUIDs: capital letters no longer make them different.
+
+### Fixed
+
+- Slow motion with audio `stretch` was far too loud: a tone came out with peaks up to 90 times its level at 0.5×. The level is right now (within about 3 dB, the pitch stays). **The sound is still not clean:** every frame is stretched alone, so there is a buzz at the frame rate and a short gap in each frame, the longest (about 7 ms of 20) near 0.9×. For programme sound use `mute` (the default) or `follow` for now.
+- Consolidating a clip on a full library disk gave up the clip's range in the buffer although its files were cut off. It now answers 507 and keeps the range.
 
 ## 1.10.0 (2026-12-28)
 

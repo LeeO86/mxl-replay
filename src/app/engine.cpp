@@ -2220,7 +2220,7 @@ std::string Engine::createClip(int channel, std::string const& name, bool allAng
         return {};
     }
     auto const group = "group-" + std::to_string(clipSerial_);
-    std::string first;
+    std::vector<ClipRef> clips;
     int const from = allAngles ? 1 : runtime.scheduler.camera;
     int const to = allAngles ? static_cast<int>(cameras_.size()) : runtime.scheduler.camera;
     for (int camera = from; camera <= to; ++camera)
@@ -2254,18 +2254,24 @@ std::string Engine::createClip(int channel, std::string const& name, bool allAng
         clip.tags = tags;
         clip.end = EndAction::Freeze;
         clip.groupId = allAngles ? group : "";
-        catalog_.upsertClip(clip);
-        ++catalogVersion_;
-        if (auto* ring = ringOf(camera))
+        clips.push_back(clip);
+    }
+    // All angles or none: throws when they cannot be saved.
+    catalog_.change([&] {
+        for (auto const& clip : clips)
+        {
+            catalog_.upsertClip(clip);
+        }
+    });
+    ++catalogVersion_;
+    for (auto const& clip : clips)
+    {
+        if (auto* ring = ringOf(clip.camera))
         {
             ring->protect(clip.inNs, clip.outNs);
         }
-        if (first.empty())
-        {
-            first = clip.id;
-        }
     }
-    return first;
+    return clips.front().id;
 }
 
 ClipEdit Engine::updateClip(ClipRef clip, bool force)
@@ -2484,7 +2490,7 @@ std::string Engine::createPlaylist(std::string const& name, std::vector<Playlist
     playlist.entries = entries;
     playlist.loop = loop;
     playlist.aux = aux;
-    catalog_.upsertPlaylist(playlist);
+    catalog_.change([&] { catalog_.upsertPlaylist(playlist); });
     ++catalogVersion_;
     return playlist.id;
 }
@@ -2501,7 +2507,7 @@ bool Engine::updatePlaylist(Catalog::Playlist const& playlist)
     {
         stored.name = stored.id;
     }
-    catalog_.upsertPlaylist(stored);
+    catalog_.change([&] { catalog_.upsertPlaylist(stored); });
     ++catalogVersion_;
     // A channel playing the playlist stays on its entry: the same clip nearest its old place,
     // else the same place (or the last entry).
@@ -2537,7 +2543,7 @@ bool Engine::deletePlaylist(std::string const& id)
     {
         return false;
     }
-    catalog_.deletePlaylist(id);
+    catalog_.change([&] { catalog_.deletePlaylist(id); });
     ++catalogVersion_;
     // A channel whose idle playlist it was has none any more.
     bool changed = false;
@@ -2711,7 +2717,15 @@ std::string Engine::storeUpload(UploadSource const& source, std::string const& n
         item.samples = static_cast<std::int64_t>(result.audioSamples);
         item.createdNs = taiNowNs();
         std::lock_guard lock{mutex_};
-        catalog_.upsertAudioItem(item);
+        try
+        {
+            catalog_.upsertAudioItem(item);
+        }
+        catch (NotSavedError const&)
+        {
+            std::filesystem::remove(audioPath, ec);
+            throw;
+        }
         ++catalogVersion_;
         error.clear();
         return audioId;
@@ -2739,7 +2753,16 @@ std::string Engine::storeUpload(UploadSource const& source, std::string const& n
     clip.audio = "mute";
     clip.library = true;
     clip.end = EndAction::Freeze;
-    catalog_.upsertClip(clip);
+    try
+    {
+        catalog_.upsertClip(clip);
+    }
+    catch (NotSavedError const&)
+    {
+        library_->unprotect(clip.inNs, clip.outNs);
+        library_->discardFrom(origin);
+        throw;
+    }
     ++catalogVersion_;
     return clip.id;
 }
@@ -2787,23 +2810,44 @@ bool Engine::deleteAudioItem(std::string const& id)
     {
         return false;
     }
-    catalog_.deleteAudioItem(id);
-    // The playlists that used it lose their aux track.
-    for (auto playlist : catalog_.playlists())
-    {
-        if (playlist.aux.source == id)
+    catalog_.change([&] {
+        catalog_.deleteAudioItem(id);
+        // The playlists that used it lose their aux track.
+        for (auto playlist : catalog_.playlists())
         {
-            playlist.aux.source.clear();
-            catalog_.upsertPlaylist(playlist);
+            if (playlist.aux.source == id)
+            {
+                playlist.aux.source.clear();
+                catalog_.upsertPlaylist(playlist);
+            }
         }
-    }
+    });
     ++catalogVersion_;
     std::error_code ec;
     std::filesystem::remove(audioItemPath(id), ec);
     return true;
 }
 
+namespace
+{
+// Removes the files and the folder a failed export made, the last one first.
+void removeCreated(std::vector<std::string> const& created)
+{
+    std::error_code ec;
+    for (auto it = created.rbegin(); it != created.rend(); ++it)
+    {
+        std::filesystem::remove(*it, ec);
+    }
+}
+} // namespace
+
 std::string Engine::exportClip(std::string const& id, std::string& error)
+{
+    std::vector<std::string> created;
+    return exportClip(id, error, created);
+}
+
+std::string Engine::exportClip(std::string const& id, std::string& error, std::vector<std::string>& created)
 {
     ClipRef clip;
     std::uint64_t period = 0;
@@ -2826,7 +2870,32 @@ std::string Engine::exportClip(std::string const& id, std::string& error)
     }
     // Reads, decoding and file writes run without the engine lock (the ring has its own).
     auto const dir = libraryDir_ + "/" + id;
-    std::filesystem::create_directories(dir);
+    std::error_code ec; // a full disk shows at the first file
+    if (std::filesystem::create_directories(dir, ec))
+    {
+        created.push_back(dir);
+    }
+    // Under another name first: a file of an earlier export stays whole.
+    auto const store = [&](std::string const& path, char const* data, std::size_t size) {
+        std::ofstream out(path + ".part", std::ios::binary);
+        out.write(data, static_cast<std::streamsize>(size));
+        out.close();
+        bool const isNew = !std::filesystem::exists(path, ec);
+        if (out)
+        {
+            std::filesystem::rename(path + ".part", path, ec);
+        }
+        if (!out || ec)
+        {
+            std::filesystem::remove(path + ".part", ec);
+            removeCreated(created);
+            throw NotSavedError("the clip's files could not be written in " + dir);
+        }
+        if (isNew)
+        {
+            created.push_back(path);
+        }
+    };
     std::vector<float> audio;
     int index = 0;
     for (std::uint64_t tai = clip.inNs; tai <= clip.outNs; tai += period)
@@ -2838,20 +2907,19 @@ std::string Engine::exportClip(std::string const& id, std::string& error)
             continue;
         }
         auto const jpeg = encodeJpeg422(frame, config_.jpegQuality);
-        std::ofstream out(dir + "/frame_" + std::to_string(index) + ".jpg", std::ios::binary);
-        out.write(reinterpret_cast<char const*>(jpeg.data()), static_cast<std::streamsize>(jpeg.size()));
+        store(dir + "/frame_" + std::to_string(index) + ".jpg", reinterpret_cast<char const*>(jpeg.data()), jpeg.size());
         audio.insert(audio.end(), stored->audio.begin(), stored->audio.end());
         ++index;
     }
     auto const wav = writeWav(audio, 2, 48000);
-    std::ofstream wavOut(dir + "/audio.wav", std::ios::binary);
-    wavOut.write(reinterpret_cast<char const*>(wav.data()), static_cast<std::streamsize>(wav.size()));
+    store(dir + "/audio.wav", reinterpret_cast<char const*>(wav.data()), wav.size());
     return dir;
 }
 
 bool Engine::consolidate(std::string const& id, std::string& error)
 {
-    auto const dir = exportClip(id, error);
+    std::vector<std::string> created;
+    auto const dir = exportClip(id, error, created);
     if (dir.empty())
     {
         return false;
@@ -2864,7 +2932,15 @@ bool Engine::consolidate(std::string const& id, std::string& error)
         return true;
     }
     clip.library = true;
-    catalog_.upsertClip(clip);
+    try
+    {
+        catalog_.upsertClip(clip);
+    }
+    catch (NotSavedError const&)
+    {
+        removeCreated(created);
+        throw;
+    }
     ++catalogVersion_;
     if (clip.camera >= 1 && clip.camera <= static_cast<int>(cameras_.size()))
     {
@@ -3290,41 +3366,12 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
                 result.restartRequired = true;
             }
         }
-        std::lock_guard lock{mutex_};
-        effective_ = merged;
-        settings_ = state;
-        if (loaded.config.inputs == config_.inputs)
-        {
-            for (std::size_t i = 0; i < config_.cameras.size(); ++i)
-            {
-                config_.cameras[i].label = loaded.config.cameras[i].label;
-                config_.cameras[i].colour = loaded.config.cameras[i].colour;
-            }
-        }
-        if (loaded.config.channels == config_.channels)
-        {
-            for (std::size_t i = 0; i < config_.channelList.size(); ++i)
-            {
-                config_.channelList[i].label = loaded.config.channelList[i].label;
-                config_.channelList[i].motion = loaded.config.channelList[i].motion;
-                config_.channelList[i].audio = loaded.config.channelList[i].audio;
-                config_.channelList[i].idle = loaded.config.channelList[i].idle;
-                config_.channelList[i].timecode = loaded.config.channelList[i].timecode;
-                config_.channelList[i].playOnTally = loaded.config.channelList[i].playOnTally;
-                config_.channelList[i].idlePlaylist = loaded.config.channelList[i].idlePlaylist;
-            }
-        }
-        warnSameLabels();
-        config_.tslScreen = loaded.config.tslScreen;
-        config_.tslMap = loaded.config.tslMap;
-        if (!saveSettings(result.error))
-        {
-            return result;
-        }
         auto const text = [](Json const& item, char const* key) {
             auto const* field = item.get(key);
             return field != nullptr ? jsonText(*field).value_or(std::string{}) : std::string{};
         };
+        std::vector<ClipRef> newClips;
+        std::vector<Catalog::Playlist> newPlaylists;
         auto const* clips = doc.get("clips");
         for (auto const& item : clips != nullptr ? clips->items : std::vector<Json>{})
         {
@@ -3356,19 +3403,7 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             field = item.get("library");
             clip.library = field != nullptr && jsonBool(*field).value_or(false);
             clip.groupId = text(item, "group");
-            // The imported range is protected now, not at the next start; a clip it replaces
-            // releases its own (after: frames both ranges share stay protected).
-            auto const previous = catalog_.clip(clip.id);
-            catalog_.upsertClip(clip);
-            ++catalogVersion_;
-            if (auto* ring = holdsRange(clip) ? ringOf(clip.camera) : nullptr)
-            {
-                ring->protect(clip.inNs, clip.outNs);
-            }
-            if (auto* ring = !previous.id.empty() && holdsRange(previous) ? ringOf(previous.camera) : nullptr)
-            {
-                ring->unprotect(previous.inNs, previous.outNs);
-            }
+            newClips.push_back(clip);
         }
         auto const* playlists = doc.get("playlists");
         for (auto const& item : playlists != nullptr ? playlists->items : std::vector<Json>{})
@@ -3415,12 +3450,92 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
                     playlist.aux = copy;
                 }
             }
-            catalog_.upsertPlaylist(playlist);
-            ++catalogVersion_;
+            newPlaylists.push_back(playlist);
         }
+        std::lock_guard lock{mutex_};
+        // Stored first, all or nothing: the settings next to their file, the catalog, then the file gets its name
+        // (that needs no space). Only then the running replay changes.
+        auto const settingsFile = config_.stateDir + "/config.json";
+        if (std::string problem; !writeConfigFile(settingsFile + ".import", state, problem))
+        {
+            logError("state_write_failed", {{"error", problem}});
+            throw NotSavedError(problem);
+        }
+        std::vector<ClipRef> replaced;
+        try
+        {
+            catalog_.change([&] {
+                for (auto const& clip : newClips)
+                {
+                    replaced.push_back(catalog_.clip(clip.id));
+                    catalog_.upsertClip(clip);
+                }
+                for (auto const& playlist : newPlaylists)
+                {
+                    catalog_.upsertPlaylist(playlist);
+                }
+            });
+        }
+        catch (...)
+        {
+            std::error_code ec;
+            std::filesystem::remove(settingsFile + ".import", ec);
+            throw;
+        }
+        if (std::rename((settingsFile + ".import").c_str(), settingsFile.c_str()) != 0)
+        {
+            throw NotSavedError("the settings could not be saved, only the clips and playlists: " + std::string(std::strerror(errno)));
+        }
+        ++catalogVersion_;
         continueSerial();
+        // The imported ranges are protected now, not at the next start; the clips they replace release theirs
+        // (after: frames both ranges share stay protected).
+        for (auto const& clip : newClips)
+        {
+            if (auto* ring = holdsRange(clip) ? ringOf(clip.camera) : nullptr)
+            {
+                ring->protect(clip.inNs, clip.outNs);
+            }
+        }
+        for (auto const& clip : replaced)
+        {
+            if (auto* ring = !clip.id.empty() && holdsRange(clip) ? ringOf(clip.camera) : nullptr)
+            {
+                ring->unprotect(clip.inNs, clip.outNs);
+            }
+        }
+        effective_ = merged;
+        settings_ = state;
+        if (loaded.config.inputs == config_.inputs)
+        {
+            for (std::size_t i = 0; i < config_.cameras.size(); ++i)
+            {
+                config_.cameras[i].label = loaded.config.cameras[i].label;
+                config_.cameras[i].colour = loaded.config.cameras[i].colour;
+            }
+        }
+        if (loaded.config.channels == config_.channels)
+        {
+            for (std::size_t i = 0; i < config_.channelList.size(); ++i)
+            {
+                config_.channelList[i].label = loaded.config.channelList[i].label;
+                config_.channelList[i].motion = loaded.config.channelList[i].motion;
+                config_.channelList[i].audio = loaded.config.channelList[i].audio;
+                config_.channelList[i].idle = loaded.config.channelList[i].idle;
+                config_.channelList[i].timecode = loaded.config.channelList[i].timecode;
+                config_.channelList[i].playOnTally = loaded.config.channelList[i].playOnTally;
+                config_.channelList[i].idlePlaylist = loaded.config.channelList[i].idlePlaylist;
+            }
+        }
+        warnSameLabels();
+        config_.tslScreen = loaded.config.tslScreen;
+        config_.tslMap = loaded.config.tslMap;
         result.ok = true;
         return result;
+    }
+    catch (NotSavedError const&)
+    {
+        throw; // 507, nothing is changed
     }
     catch (ConfigError const& ex)
     {

@@ -37,7 +37,7 @@ ICE_PORT=18489
 SHARED_RTSP_PORT=28854
 SHARED_HLS_PORT=28688
 HOST_ADDRESS=$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1 || true)
-HOST_ADDRESS=${HOST_ADDRESS:-10.255.0.10}
+HOST_ADDRESS=${HOST_ADDRESS:-192.0.2.12}
 # Own mode starts `mediamtx` from PATH (the image has it in /usr/local/bin).
 export PATH="$(dirname "$MEDIAMTX"):$PATH"
 
