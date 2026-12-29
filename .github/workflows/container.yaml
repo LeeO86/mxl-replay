@@ -1,6 +1,6 @@
 name: Container
 
-# main -> nightly-dev and git-<sha7>. A vX.Y.Z tag -> X.Y.Z, X.Y, X, then the GitHub release with the
+# main -> nightly-dev and git-<sha7>. A vX.Y.Z tag -> all tests, X.Y.Z, then the GitHub release with the
 # CHANGELOG section, the image digest and the deploy files. Release tags are never moved.
 on:
   pull_request:
@@ -20,7 +20,16 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  # A release image is only built from a commit that passes every unit and integration test.
+  tests:
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/ci.yaml
+    permissions:
+      contents: read
+
   build-and-push:
+    needs: tests
+    if: ${{ !cancelled() && (needs.tests.result == 'success' || (needs.tests.result == 'skipped' && !startsWith(github.ref, 'refs/tags/'))) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -62,8 +71,12 @@ jobs:
             # The release attaches this file: its image must be the one of the tag.
             grep -q "image: ghcr.io/leeo86/mxl-replay:${tag}\$" deploy/k8s/deployment.yaml ||
               { echo "::error file=deploy/k8s/deployment.yaml::the image is not ${tag}"; exit 1; }
-            if docker buildx imagetools inspect "${IMAGE}:${tag}" >/dev/null 2>&1; then
+            if answer="$(docker buildx imagetools inspect "${IMAGE}:${tag}" 2>&1)"; then
               echo "::error::${IMAGE}:${tag} already exists; a release tag is never moved (tag a new version instead)"
+              exit 1
+            elif ! grep -qF "${IMAGE}:${tag}: not found" <<<"$answer"; then
+              # A registry that is down or refuses says nothing about the image: no push.
+              echo "::error::cannot tell whether ${IMAGE}:${tag} exists: $(tail -n 1 <<<"$answer")"
               exit 1
             fi
             echo "version=$tag" >> "$GITHUB_OUTPUT"
@@ -76,11 +89,9 @@ jobs:
         with:
           images: ${{ steps.image.outputs.name }}
           # main, the nightly schedule, and a manual run on main → nightly-dev and git-<sha7>.
-          # A vX.Y.Z tag → X.Y.Z, X.Y, X, and git-<sha7>. Semver tags are not moved.
+          # A vX.Y.Z tag → X.Y.Z and git-<sha7>. Version tags are not moved.
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
             type=raw,value=nightly-dev,enable=${{ github.ref == 'refs/heads/main' }}
             type=sha,format=short,prefix=git-
           flavor: |
@@ -108,7 +119,7 @@ jobs:
           sbom: true
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ !cancelled() && needs.build-and-push.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
     needs: build-and-push
     runs-on: ubuntu-24.04
     permissions:

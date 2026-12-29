@@ -445,12 +445,14 @@ def sources():
         reset()
         write("--invalid-every", 2)
         wait_for(lambda: near(luma(), OLD_Y), LIMIT_S)
-        before = metric("record_frames_total")
+        before, missing = metric("record_frames_total"), metric("input_missing_samples_total")
         values = set()
         until = time.monotonic() + 4
         while time.monotonic() < until:
             values.add(luma())
         frames = metric("record_frames_total") - before
+        missing = metric("input_missing_samples_total") - missing
+        expect("invalid_grains: the audio skipped with the pictures is counted", 80 * 960 <= missing <= 120 * 960, f"{missing:.0f} samples in 4 s")
         expect("invalid_grains", all(near(value, OLD_Y) for value in values) and 80 <= frames <= 120, f"luma {sorted(values)}, {frames:.0f} frames in 4 s")
     stop()
 

@@ -16,6 +16,7 @@ RUN npm run build
 FROM ${CUDA_IMAGE} AS build
 ARG MXL_REF=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
 ARG NMOS_CPP_REF=fe303849527394b03bdedc8f161f377fe458bb62
+ARG MEDIAMTX_VERSION
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         build-essential cmake ninja-build git pkg-config curl zip unzip tar ca-certificates \
@@ -56,11 +57,13 @@ RUN git init /opt/nmos-cpp \
 
 COPY . /src
 COPY --from=webui /web/dist /src/web/dist
+COPY --from=webui /web/node_modules/vue/LICENSE /tmp/vue-LICENSE
 RUN cmake -S /src -B /src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_PREFIX_PATH="/opt/mxl;/tmp/mxl/build/vcpkg_installed/x64-linux" \
         -DREPLAY_WITH_NMOS=ON -DNMOS_CPP_DIR=/opt/nmos-cpp/Development \
     && cmake --build /src/build -j"$(nproc)" \
     && /src/build/unit-tests
+RUN MXL_REF="${MXL_REF}" NMOS_CPP_REF="${NMOS_CPP_REF}" MEDIAMTX_VERSION="${MEDIAMTX_VERSION}" /src/docker/third-party.sh /third-party
 
 FROM ubuntu:24.04 AS runtime
 ARG MXL_REF=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
@@ -78,10 +81,13 @@ COPY --from=build /src/build/mxl-replay /usr/local/bin/mxl-replay
 COPY --from=build /src/build/mxl-replay-harness /usr/local/bin/mxl-replay-harness
 COPY --from=mediamtx /mediamtx /usr/local/bin/mediamtx
 COPY --from=mediamtx /LICENSE /usr/share/doc/mediamtx/LICENSE
+COPY --from=build /third-party/ /usr/share/doc/mxl-replay/
+COPY LICENSE NOTICE /usr/share/doc/mxl-replay/
 # ubuntu:24.04 already owns uid/gid 1000 (user "ubuntu"), so
 # `useradd --uid 1000` exits 4. Rename that account and keep the id.
 RUN set -eu; \
     ldconfig; \
+    dpkg-query -W -f '${Package} ${Version}\n' > /usr/share/doc/mxl-replay/ubuntu-packages.txt; \
     if ! id replay >/dev/null 2>&1; then \
       if id 1000 >/dev/null 2>&1; then \
         existing="$(id -un 1000)"; \

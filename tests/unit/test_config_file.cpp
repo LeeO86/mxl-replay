@@ -201,3 +201,80 @@ TEST_CASE("writeConfigFile writes durably and leaves no temp file")
     CHECK(error.find("cannot write") == 0);
     std::filesystem::remove_all(dir);
 }
+
+TEST_CASE("yes/no settings and the log level: anything else ends the start and names the setting")
+{
+    auto const dir = freshConfigDir("mxl-replay-config-flags");
+    auto const problem = [&](std::string const& key, std::string const& value) -> std::string {
+        auto env = baseEnv(dir);
+        env[key] = value;
+        try
+        {
+            (void)loadConfig(env, {});
+        }
+        catch (ConfigError const& ex)
+        {
+            return ex.what();
+        }
+        return {};
+    };
+    for (auto const* key : {"MXL_CLEANUP_ON_EXIT", "NMOS_ENABLE", "NMOS_DNS_SD", "WEB_ENABLE", "TSL_ENABLE", "REPLAY_SYNTHETIC", "REPLAY_ODIRECT",
+             "REPLAY_ALLOW_CPU_INTERP", "REPLAY_PLAY_ON_FIRST_CLICK", "CAM1_RECORD", "CAM1_AUDIO", "CH1_LOCK", "CH1_PLAY_ON_TALLY"})
+    {
+        CAPTURE(key);
+        for (auto const* value : {"true", "FALSE", "1", "0", "Yes", "no", "ON", "off"})
+        {
+            CHECK(problem(key, value).empty());
+        }
+        for (auto const* value : {"enabled", "2", "", "tru"})
+        {
+            CHECK(problem(key, value).rfind(key, 0) == 0);
+        }
+    }
+    for (auto const* value : {"error", "WARN", "warning", "info", "debug"})
+    {
+        CHECK(problem("LOG_LEVEL", value).empty());
+    }
+    for (auto const* value : {"", " ", "info ", " Warn\n"})
+    {
+        CHECK(problem("LOG_LEVEL", value).empty());
+    }
+    CHECK(problem("LOG_LEVEL", "verbose").rfind("LOG_LEVEL", 0) == 0);
+}
+
+TEST_CASE("MXL_HISTORY_DURATION_NS and STATE_DIR are second names")
+{
+    auto const dir = freshConfigDir("mxl-replay-config-names");
+    auto env = baseEnv(dir);
+    env["MXL_HISTORY_DURATION_NS"] = "200000000";
+    CHECK(loadConfig(env, {}).config.historyDurationNs == 200000000);
+    CHECK(loadConfig(env, {{"MXL_HISTORY_DURATION", "300000000"}}).config.historyDurationNs == 200000000);
+    CHECK(loadConfig(baseEnv(dir), {{"MXL_HISTORY_DURATION_NS", "300000000"}}).config.historyDurationNs == 300000000);
+    env["MXL_HISTORY_DURATION"] = "200000000";
+    CHECK(loadConfig(env, {}).config.historyDurationNs == 200000000);
+    env["MXL_HISTORY_DURATION"] = "2000000000";
+    CHECK_THROWS_AS((void)loadConfig(env, {}), ConfigError);
+
+    CHECK(stateDirectory({{"STATE_DIR", "/a"}}, {{"REPLAY_STATE_DIR", "/b"}}) == "/a");
+    CHECK(stateDirectory({}, {{"STATE_DIR", "/a"}}) == "/a");
+    CHECK_THROWS_AS((void)stateDirectory({{"STATE_DIR", "/a"}, {"REPLAY_STATE_DIR", "/b"}}, {}), ConfigError);
+    env = baseEnv(dir);
+    env["STATE_DIR"] = env["REPLAY_STATE_DIR"];
+    env.erase("REPLAY_STATE_DIR");
+    CHECK(loadConfig(env, {}).config.stateDir == (dir / "state").string());
+
+    // An empty value is not set, under both names; a slash at the end makes no other directory.
+    CHECK(stateDirectory({{"STATE_DIR", ""}, {"REPLAY_STATE_DIR", "/b"}}, {}) == "/b");
+    CHECK(stateDirectory({{"STATE_DIR", "/a"}, {"REPLAY_STATE_DIR", ""}}, {}) == "/a");
+    CHECK(stateDirectory({{"STATE_DIR", ""}}, {{"REPLAY_STATE_DIR", "/b"}}) == "/b");
+    CHECK(stateDirectory({{"STATE_DIR", "/b/"}, {"REPLAY_STATE_DIR", "/b"}}, {}) == "/b");
+    auto empty = baseEnv(dir);
+    empty["MXL_HISTORY_DURATION_NS"] = "";
+    empty["STATE_DIR"] = "";
+    CHECK(loadConfig(empty, {}).config.historyDurationNs == 2000000000);
+
+    // An import with the second name is saved under the own one.
+    Engine engine(loadConfig(env, {}).config);
+    CHECK(engine.importConfigJson(R"({"settings":{"MXL_HISTORY_DURATION_NS":"400000000"}})").ok);
+    CHECK(readConfigFile((dir / "state" / "config.json").string()).at("MXL_HISTORY_DURATION") == "400000000");
+}

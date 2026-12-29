@@ -1,6 +1,28 @@
 # Changelog
 Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Changes to know before the update
+
+- **A sender can now really be switched off by NMOS.** IS-05 `master_enable: false` stops writing that flow and removes it from the disk; `true` writes it again with the same flow id. Before, the sender said "off" and went on. The channel's other flows, the preview and the recording go on, `/readyz` stays 200, and the state survives a restart (`senders.json` in the state directory). A controller that sets `master_enable: false` on an output now takes it off air. The log names the client (`sender_disabled`, `sender_enabled`). When the state cannot be saved, the switch still works, `state_write_failed` is logged, the status says `senders_saved: false`, and it is tried again every second.
+- **Downgrade with a sender off:** older versions ignore `senders.json`, so the sender is on air there. After the next update it is off again, because the file is still there. Switch it on before the downgrade, or delete the file, if you do not want that.
+- **`MXL_HISTORY_DURATION_NS` and `STATE_DIR` now work**, as second names of `MXL_HISTORY_DURATION` and `REPLAY_STATE_DIR`. They were ignored before, so check whether they are set. An empty value counts as not set, under both names. These end the start with exit 78 now: both names with different values (`/config` and `/config/` are the same), and a `MXL_HISTORY_DURATION_NS` that is not a whole number of 1 to 86400000000000, such as `2s`, `1000.5` or `"1000 "`. The history counts for a new output domain only.
+- **A wrong `LOG_LEVEL` ends the start with exit 78**, for example `trace`, `verbose`, `fatal` or `2`. Before, it was taken as `info`. Empty is still `info`, and capital letters and spaces around it do not matter. Yes/no settings already did that; the message now always names the setting, also for `CAM<n>_…` and `CH<n>_…`.
+- **`/livez` answers 503 when a media thread stands still for 10 s**, with the thread in the body and in the log (`media_thread_stalled`). Before, it always said ok. A missing camera, registry, controller or preview never causes it.
+- **No more image tags `X.Y` and `X`.** Use the full version. The old ones stay on 1.10.0 and older.
+
+### Added
+
+- Metric `mxl_replay_sender_enabled{channel,sender}` (0/1), `senders` per channel in the status, and "off by NMOS" in the web UI.
+- Metric `mxl_replay_input_missing_samples_total{input}`: audio samples that were not there in time or were skipped.
+- Two channels or two cameras with the same label are logged (`same_label`) and shown in the web UI.
+- An output flow that could not be opened at the start is tried again every second.
+- `THIRD_PARTY_LICENSES.md`: the third-party software in the image with version, licence and source. The image has the licence texts in `/usr/share/doc/mxl-replay/`.
+- A release image is only built after all unit and integration tests passed on the tagged commit, and only when the registry says that this version does not exist yet.
+- A recording storage that hangs no longer stops the status, the metrics and `/livez` (free space and the UI's camera pictures and clip thumbnails are read by threads of their own), and is no reason for a 503 of `/livez`. These pictures answer 503 meanwhile. An upload, an export or a consolidate sent while the storage hangs still waits for it, and the web server with it.
+- Domain and flow ids are compared as UUIDs: capital letters no longer make them different.
+
 ## 1.10.0 (2026-12-28)
 
 This version refuses camera flows in the wrong format, finds sources that moved, silences channels without a camera, and keeps the replay ready when the NMOS registry is lost.

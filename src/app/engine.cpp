@@ -13,6 +13,7 @@
 #include "record/hfr.hpp"
 #include "util/json.hpp"
 #include "util/logging.hpp"
+#include "util/uuid.hpp"
 
 #include <fcntl.h>
 #include <sys/statvfs.h>
@@ -287,7 +288,19 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     // Upload bodies a crash (or an OOM kill) left behind.
     std::filesystem::remove_all(uploadDirectory(), ec);
     std::filesystem::create_directories(uploadDirectory(), ec);
+    readFreeBytes();
+    freeBytesThread_ = std::jthread([this](std::stop_token const& stop) {
+        std::mutex mutex;
+        std::condition_variable_any wake;
+        std::unique_lock lock{mutex};
+        while (!wake.wait_for(lock, stop, std::chrono::seconds(1), [&] { return stop.stop_requested(); }))
+        {
+            readFreeBytes();
+        }
+    });
     loadRoutes();
+    loadSenders();
+    warnSameLabels();
     gpu_ = cudaFlowAvailable();
     auto const period = framePeriodNs(config_.format.rateNum, config_.format.rateDen);
     if (config_.odirect)
@@ -2924,8 +2937,8 @@ void Engine::loadRoutes()
         bool const video = field("video") != "false";
         Route route;
         route.active = field("active") == "true";
-        route.domainId = field("domain_id");
-        route.flowId = field("flow_id");
+        route.domainId = plainUuid(field("domain_id"));
+        route.flowId = plainUuid(field("flow_id"));
         route.senderId = field("sender_id");
         route.state = field("state").empty() ? (route.active ? "running" : "waiting") : field("state");
         if (camera > 0 && phase > 0)
@@ -2966,6 +2979,8 @@ std::string Engine::routesJson() const
 
 void Engine::setRoute(int camera, int phase, bool video, Route route, bool persist)
 {
+    route.domainId = plainUuid(route.domainId);
+    route.flowId = plainUuid(route.flowId);
     std::lock_guard order{routesFileMutex_};
     std::unique_lock lock{mutex_};
     routes_[std::to_string(camera) + (video ? "v" : "a") + std::to_string(phase)] = std::move(route);
@@ -2994,6 +3009,161 @@ bool Engine::setRouteState(int camera, int phase, bool video, Route const& expec
     return true;
 }
 
+
+void ThreadWatch::beat(std::string const& thread, Clock::time_point now)
+{
+    std::lock_guard lock{mutex_};
+    auto& watched = threads_[thread];
+    if (watched == nullptr)
+    {
+        watched = std::make_shared<WatchedThread>();
+    }
+    watched->last = now;
+    WatchedThread::current = watched;
+}
+
+void ThreadWatch::stop()
+{
+    std::lock_guard lock{mutex_};
+    stopped_ = true;
+}
+
+std::string ThreadWatch::stalled(Clock::time_point now)
+{
+    std::lock_guard lock{mutex_};
+    std::string found;
+    for (auto const& [thread, watched] : threads_)
+    {
+        if (!stopped_ && !watched->inStorage && now - watched->last.load() > std::chrono::seconds(10))
+        {
+            found = thread;
+            break;
+        }
+    }
+    if (found != logged_)
+    {
+        found.empty() ? logInfo("media_threads_ok") : logError("media_thread_stalled", {{"thread", found}});
+        logged_ = found;
+    }
+    return found;
+}
+
+void Engine::warnSameLabels() const
+{
+    auto const check = [](char const* kind, auto const& items) {
+        for (auto a = items.begin(); a != items.end(); ++a)
+        {
+            for (auto b = std::next(a); b != items.end(); ++b)
+            {
+                if (a->label == b->label)
+                {
+                    logWarn("same_label", {{"kind", kind}, {"label", a->label}, {"first", std::to_string(a->index)}, {"second", std::to_string(b->index)}});
+                }
+            }
+        }
+    };
+    check("camera", config_.cameras);
+    check("channel", config_.channelList);
+}
+
+void Engine::loadSenders()
+{
+    auto const path = config_.stateDir + "/senders.json";
+    std::ifstream in(path);
+    if (!in || !config_.nmosEnable)
+    {
+        return;
+    }
+    std::stringstream text;
+    text << in.rdbuf();
+    Json doc;
+    if (!parseJson(text.str(), doc) || doc.kind != Json::Kind::Object)
+    {
+        logError("state_senders_invalid", {{"path", path}});
+        return;
+    }
+    for (auto const& [key, member] : doc.members)
+    {
+        for (auto const& item : member.items)
+        {
+            for (auto const kind : kSenderKinds)
+            {
+                // "1 video"
+                auto const suffix = std::string(" ") + senderKindName(kind);
+                int const channel = std::atoi(item.text.c_str());
+                if (key == "off" && channel > 0 && item.text == std::to_string(channel) + suffix)
+                {
+                    sendersOff_.insert({channel, kind});
+                    logInfo("sender_disabled", {{"channel", std::to_string(channel)}, {"sender", senderKindName(kind)}, {"client", "saved state"}});
+                }
+            }
+        }
+    }
+}
+
+void Engine::setSender(int channel, SenderKind kind, bool enabled, std::string const& client)
+{
+    {
+        std::lock_guard lock{sendersMutex_};
+        bool const changed = enabled ? sendersOff_.erase({channel, kind}) != 0 : sendersOff_.insert({channel, kind}).second;
+        if (!changed)
+        {
+            return;
+        }
+        ++senderChanges_;
+        sendersSaved_ = false;
+    }
+    sendersChanged_.notify_all();
+    logInfo(enabled ? "sender_enabled" : "sender_disabled", {{"channel", std::to_string(channel)}, {"sender", senderKindName(kind)}, {"client", client}});
+    saveSenders();
+}
+
+void Engine::saveSenders()
+{
+    std::lock_guard order{sendersFileMutex_};
+    std::string text = "{\"off\":[";
+    std::uint64_t change = 0;
+    {
+        std::lock_guard lock{sendersMutex_};
+        if (sendersSaved_)
+        {
+            return;
+        }
+        change = senderChanges_;
+        for (auto const& [index, off] : sendersOff_)
+        {
+            text += (text.back() == '[' ? "\"" : ",\"") + std::to_string(index) + " " + senderKindName(off) + "\"";
+        }
+    }
+    std::string error;
+    bool const ok = writeFileDurably(config_.stateDir + "/senders.json", text + "]}\n", error);
+    std::lock_guard lock{sendersMutex_};
+    sendersSaved_ = ok && change == senderChanges_;
+    if (ok == sendersFailed_)
+    {
+        ok ? logInfo("senders_saved") : logError("state_write_failed", {{"error", error}, {"retry_s", "1"}});
+        sendersFailed_ = !ok;
+    }
+}
+
+bool Engine::sendersSaved() const
+{
+    std::lock_guard lock{sendersMutex_};
+    return sendersSaved_;
+}
+
+bool Engine::senderEnabled(int channel, SenderKind kind) const
+{
+    std::lock_guard lock{sendersMutex_};
+    return sendersOff_.count({channel, kind}) == 0;
+}
+
+std::uint64_t Engine::waitForSenders(std::uint64_t seen, std::chrono::milliseconds most)
+{
+    std::unique_lock lock{sendersMutex_};
+    sendersChanged_.wait_for(lock, most, [&] { return senderChanges_ != seen; });
+    return senderChanges_;
+}
 
 std::string Engine::exportConfigJson() const
 {
@@ -3079,10 +3249,15 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
                 result.error = "settings must be an object of strings";
                 return result;
             }
+            std::map<std::string, std::string> imported;
             for (auto const& [key, value] : object.members)
             {
-                merged[key] = value.text;
-                state[key] = value.text;
+                imported[key] = value.text;
+            }
+            for (auto const& [key, value] : withOwnNames(std::move(imported)))
+            {
+                merged[key] = value;
+                state[key] = value;
             }
         }
         // A clip's id is also the name of its folder in the library.
@@ -3139,6 +3314,7 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
                 config_.channelList[i].idlePlaylist = loaded.config.channelList[i].idlePlaylist;
             }
         }
+        warnSameLabels();
         config_.tslScreen = loaded.config.tslScreen;
         config_.tslMap = loaded.config.tslMap;
         if (!saveSettings(result.error))
@@ -3318,22 +3494,42 @@ std::vector<std::uint8_t> Engine::previewJpeg(int channel) const
     return jpeg;
 }
 
-std::vector<std::uint8_t> Engine::storedPreview(int camera, std::uint64_t taiNs) const
+std::vector<std::uint8_t> Engine::storedPreview(std::string const& key, int camera, std::uint64_t taiNs) const
 {
     FrameRing const* ring = nullptr;
     {
         std::lock_guard lock{mutex_};
         ring = ringOf(camera);
     }
-    // The ring has its own lock; the read and the decode run without the engine lock. The
-    // decode is DCT-scaled (a quarter of 1080p), not a full-size decode.
-    auto const stored = ring != nullptr ? ring->findNearest(taiNs) : std::nullopt;
-    Frame10 small;
-    if (!stored || stored->jpeg.empty() || !decodeJpegPreview(stored->jpeg.data(), stored->jpeg.size(), 384, small))
+    if (ring == nullptr)
     {
         return {};
     }
-    return encodeJpeg422(small, kPreviewQuality);
+    // The web server has one thread, which also answers /livez: it waits a moment for the storage, and not at all
+    // while the read before still hangs.
+    std::lock_guard one{pictureMutex_};
+    if (picture_.valid() && picture_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+    {
+        throw StorageBusy();
+    }
+    picture_ = std::async(std::launch::async, [this, ring, key, taiNs]() -> std::vector<std::uint8_t> {
+        // The ring has its own lock; the read and the decode run without the engine lock. The
+        // decode is DCT-scaled (a quarter of 1080p), not a full-size decode.
+        auto const stored = ring->findNearest(taiNs);
+        Frame10 small;
+        if (!stored || stored->jpeg.empty() || !decodeJpegPreview(stored->jpeg.data(), stored->jpeg.size(), 384, small))
+        {
+            return {};
+        }
+        auto jpeg = encodeJpeg422(small, kPreviewQuality);
+        keepPreview(key, jpeg);
+        return jpeg;
+    });
+    if (picture_.wait_for(std::chrono::milliseconds(300)) != std::future_status::ready)
+    {
+        throw StorageBusy();
+    }
+    return picture_.get();
 }
 
 std::vector<std::uint8_t> Engine::cameraPreviewJpeg(int camera) const
@@ -3353,12 +3549,7 @@ std::vector<std::uint8_t> Engine::cameraPreviewJpeg(int camera) const
         auto const* ring = ringOf(camera);
         newest = ring != nullptr ? ring->newestNs() : 0;
     }
-    auto jpeg = newest == 0 ? std::vector<std::uint8_t>{} : storedPreview(camera, newest);
-    if (!jpeg.empty())
-    {
-        keepPreview(key, jpeg);
-    }
-    return jpeg;
+    return newest == 0 ? std::vector<std::uint8_t>{} : storedPreview(key, camera, newest);
 }
 
 std::vector<std::uint8_t> Engine::clipThumbnailJpeg(std::string const& id) const
@@ -3383,12 +3574,7 @@ std::vector<std::uint8_t> Engine::clipThumbnailJpeg(std::string const& id) const
     {
         return cached;
     }
-    auto jpeg = storedPreview(camera, frame);
-    if (!jpeg.empty())
-    {
-        keepPreview(key, jpeg);
-    }
-    return jpeg;
+    return storedPreview(key, camera, frame);
 }
 
 void Engine::setPreviewMosaic(PreviewMosaic* mosaic)
@@ -3429,6 +3615,13 @@ void Engine::updateMetrics(std::chrono::steady_clock::time_point now)
     metrics_.set("write_bytes_per_second", {}, writeBps_);
     metrics_.set("info", {{"version", REPLAY_VERSION}, {"mxl_revision", REPLAY_MXL_REVISION}, {"backend", gpu_ ? "gpu" : "cpu"}}, 1);
     metrics_.set("timing_trusted", {}, health_.timingTrusted ? 1 : 0);
+    for (auto const& channel : config_.channelList)
+    {
+        for (auto const kind : kSenderKinds)
+        {
+            metrics_.set("sender_enabled", {{"channel", std::to_string(channel.index)}, {"sender", senderKindName(kind)}}, senderEnabled(channel.index, kind) ? 1 : 0);
+        }
+    }
     if (config_.nmosEnable && !config_.nmosRegistryAddress.empty())
     {
         metrics_.set("nmos_registered", {}, health_.nmosRegistered ? 1 : 0);
@@ -3500,14 +3693,15 @@ std::pair<int, std::string> Engine::admitUpload(std::uint64_t bytes) const
     return {0, {}};
 }
 
-std::uint64_t Engine::freeBytes() const
+void Engine::readFreeBytes()
 {
     struct statvfs st{};
-    if (statvfs(config_.storageDir.c_str(), &st) != 0)
-    {
-        return 0;
-    }
-    return static_cast<std::uint64_t>(st.f_bavail) * static_cast<std::uint64_t>(st.f_frsize);
+    freeBytes_ = statvfs(config_.storageDir.c_str(), &st) == 0 ? static_cast<std::uint64_t>(st.f_bavail) * static_cast<std::uint64_t>(st.f_frsize) : 0;
+}
+
+std::uint64_t Engine::freeBytes() const
+{
+    return freeBytes_;
 }
 
 Catalog::Playlist const& Engine::currentPlaylist(int channel)
@@ -3676,6 +3870,7 @@ std::vector<float> Engine::readAuxSamples(std::string const& source, ClipRef con
     }
     if (source.rfind(kAudioItemPrefix, 0) == 0)
     {
+        StorageWait const waiting;
         auto const path = audioItemPath(source);
         int const fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
         if (fd >= 0)
@@ -3874,7 +4069,7 @@ std::string Engine::statusJson() const
         << "\",\"label\":" << jsonString(deviceLabel(config_)) << ",\"tai_ns\":" << now << ",\"frame_ns\":" << period
         << ",\"format\":" << jsonString(config_.format.token()) << ",\"gpu\":" << (gpuInterpolate() ? "true" : "false")
         << ",\"flow\":" << jsonString(flowModuleName(config_.flowModule)) << ",\"preset\":" << jsonString(presetName(config_.preset))
-        << ",\"storage_bps\":" << storageBps_ << ",\"free_bytes\":" << freeBytes() << ",\"jpeg\":\"" << jpegRuntimeBackend()
+        << ",\"storage_bps\":" << storageBps_ << ",\"free_bytes\":" << freeBytes() << ",\"senders_saved\":" << (sendersSaved() ? "true" : "false") << ",\"jpeg\":\"" << jpegRuntimeBackend()
         << "\",\"jpeg_bit_depth\":" << jpegStorageBitDepth() << ",\"tsl_enable\":" << (config_.tslEnable ? "true" : "false")
         << ",\"cameras\":[";
     for (std::size_t i = 0; i < cameras_.size(); ++i)
@@ -3926,7 +4121,12 @@ std::string Engine::statusJson() const
             << ",\"playlist_index\":" << channel.playlistIndex << ",\"play_on_tally\":" << (cfg.playOnTally ? "true" : "false")
             << ",\"tsl_lh\":" << channel.tslLh << ",\"tsl_rh\":" << channel.tslRh << ",\"tsl_text_tally\":" << channel.tslText
             << ",\"tally\":" << effectiveTally(channel.tslLh, channel.tslRh, channel.tslText) << ",\"tally_play_ns\":" << channel.tallyPlayNs
-            << ",\"idle_playlist\":" << jsonString(cfg.idlePlaylist) << ",\"idle\":" << (channel.idle ? "true" : "false");
+            << ",\"idle_playlist\":" << jsonString(cfg.idlePlaylist) << ",\"idle\":" << (channel.idle ? "true" : "false") << ",\"senders\":{";
+        for (auto const kind : kSenderKinds)
+        {
+            out << (kind == SenderKind::Video ? "\"" : ",\"") << senderKindName(kind) << "\":" << (senderEnabled(cfg.index, kind) ? "true" : "false");
+        }
+        out << '}';
         // Shotbox countdowns (SPECIFICATION.md §8.1): playing time to OUT and to the playlist's end at the speed set; null
         // without a clip, or when the speed never gets there.
         std::int64_t clipLeft = -1;

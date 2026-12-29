@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # container.yaml runs these tests for a version tag before it builds the image.
+  workflow_call:
 
 jobs:
   dockerfile:
@@ -108,6 +110,12 @@ jobs:
 
       - name: Integration (readiness and NMOS state)
         run: python3 tests/integration/nmos_state.py build/mxl-replay
+
+      - name: Integration (senders switched on and off by IS-05)
+        run: python3 tests/integration/sender_enable.py build/mxl-replay build/mxl-replay-flow-probe
+
+      - name: Integration (a recording storage that hangs)
+        run: python3 tests/integration/storage_hang.py build/mxl-replay
 
       - name: Integration (state config.json)
         run: |

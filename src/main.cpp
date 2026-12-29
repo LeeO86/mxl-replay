@@ -228,6 +228,7 @@ int main(int argc, char** argv)
                 replay::Labels const publishLabels{{"channel", std::to_string(channel)}, {"stage", "publish"}};
                 engine.metrics().inc("output_resyncs_total", labels, 0);
                 replay::PlayoutGrid grid;
+                auto const name = "playout " + std::to_string(channel);
                 while (!gStop.load())
                 {
                     // Start, or more than two grains late: continue at the current grain (a resync).
@@ -254,6 +255,7 @@ int main(int argc, char** argv)
                     bridge.publish(channel, rendered, tai);
                     engine.metrics().observe("playout_seconds", renderLabels, std::chrono::duration<double>(renderedAt - began).count());
                     engine.metrics().observe("playout_seconds", publishLabels, std::chrono::duration<double>(std::chrono::steady_clock::now() - renderedAt).count());
+                    engine.health().threads.beat(name);
                     auto const wait = static_cast<std::int64_t>(replay::indexToTimestamp(num, den, grid.next)) - static_cast<std::int64_t>(replay::taiNowNs());
                     if (wait > 0)
                     {
@@ -289,6 +291,7 @@ int main(int argc, char** argv)
             next += period;
             std::this_thread::sleep_until(next);
         }
+        engine.health().threads.stop();
         for (auto& thread : playout)
         {
             thread.join();
