@@ -26,6 +26,7 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- An IS-05 PATCH with `null` for `mxl_domain_id` or `mxl_flow_id` on a sender now means its own domain and flow, like `auto` (BCP-007-03). Before, `/active` showed `null`.
 - Slow motion with audio `stretch` was far too loud: a tone came out with peaks up to 90 times its level at 0.5×. The level is right now (within about 3 dB, the pitch stays). **The sound is still not clean:** every frame is stretched alone, so there is a buzz at the frame rate and a short gap in each frame, the longest (about 7 ms of 20) near 0.9×. For programme sound use `mute` (the default) or `follow` for now.
 - Consolidating a clip on a full library disk gave up the clip's range in the buffer although its files were cut off. It now answers 507 and keeps the range.
 

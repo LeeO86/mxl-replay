@@ -688,6 +688,7 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
 - Receivers accept an IS-05 PATCH (`sender_id`, `master_enable`, `transport_params`,
   `activate_immediate`). `master_enable: false` stops reading. The active connection
   is restored from `REPLAY_STATE_DIR` after a restart.
+- `auto` and `null` ids in a PATCH on a sender are its own domain and flow.
 - A sender's `master_enable: false` stops writing its flow and releases the writer, so the flow goes
   from the disk; `true` opens it again with the same flow id. The channel's other flows, the preview
   and the recording go on: flows are made and removed on a thread of their own, not on the playout's.
