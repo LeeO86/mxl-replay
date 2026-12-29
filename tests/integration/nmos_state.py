@@ -150,9 +150,11 @@ def main():
         on_disk("start", (192, 108), 50)
         for sender in node("senders"):
             before = connection(f"senders/{sender['id']}/active")["transport_params"]
-            patch(f"senders/{sender['id']}", {"transport_params": [{"mxl_domain_id": "auto", "mxl_flow_id": "auto"}]})
-            after = connection(f"senders/{sender['id']}/active")["transport_params"]
-            expect(f"{sender['label']}: \"auto\" is the flow it writes", after == before, f"{before} -> {after}")
+            for value, enable in ((None, False), (None, True), ("auto", False), ("auto", True)):
+                patch(f"senders/{sender['id']}", {"master_enable": enable, "transport_params": [{"mxl_domain_id": value, "mxl_flow_id": value}]})
+                after = connection(f"senders/{sender['id']}/active")
+                expect(f"{sender['label']}: {json.dumps(value)} is the flow it writes, master_enable {enable}",
+                       (after["master_enable"], after["transport_params"]) == (enable, before), f"{before} -> {after}")
         receiver = next(item["id"] for item in node("receivers") if item["format"] == "urn:x-nmos:format:video")
         for enable in (True, False, True):
             patch(f"receivers/{receiver}", {"sender_id": None, "master_enable": enable, "transport_params": [ROUTE]})

@@ -223,12 +223,12 @@ of sequences beyond playlists, compressed outputs, HDR.
   between two frames; a paused or cued channel: the first frame of a play) and posts those the
   current grain does not show to a worker per channel. The worker decodes them, in that order
   (not a repeat of the picture it read before them), into 10 slots (on the GPU on its own CUDA stream at the playout's priority, with its own nvJPEG
-  state; without a GPU into v210 grains, single frames only). The output thread copies a decoded
+  state; without a GPU into v210 grains, also both frames of a blend). The output thread copies a decoded
   slot into its own picture instead of decoding. Since 1.8.6 the plan also has, from the
   playlist's longest transition plus 12 grains before OUT, the first 6 frames of the clip after
   OUT at its speed (the next entry, auto-advance or cued; the idle playlist's next or first
   entry; a loop's IN); during a mix the frames of the incoming entry's next 6 grains and the
-  outgoing entry's next 2 (GPU); and a cue posts the cued frame and the first frame of its play
+  outgoing entry's next 2; and a cue posts the cued frame and the first frame of its play
   at once. A plan has at most 8 frames, the soonest needed first, and the current grain keeps at
   most 2 it is about to take, so 10 slots never make the worker wait for one; a slot whose
   picture was taken is reused before one decoded for a later grain. It never waits on
@@ -688,6 +688,7 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
 - Receivers accept an IS-05 PATCH (`sender_id`, `master_enable`, `transport_params`,
   `activate_immediate`). `master_enable: false` stops reading. The active connection
   is restored from `REPLAY_STATE_DIR` after a restart.
+- `auto` and `null` ids in a PATCH on a sender are its own domain and flow.
 - A sender's `master_enable: false` stops writing its flow and releases the writer, so the flow goes
   from the disk; `true` opens it again with the same flow id. The channel's other flows, the preview
   and the recording go on: flows are made and removed on a thread of their own, not on the playout's.

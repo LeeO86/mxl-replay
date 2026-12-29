@@ -292,7 +292,14 @@ void NmosNode::start()
                         }
                         if (resource.type == nmos::types::sender)
                         {
-                            // A Sender's "auto" is its own output domain and flow (BCP-007-03).
+                            // A Sender's "auto" is its own output domain and flow, and so is null (BCP-007-03).
+                            for (auto const* key : {U("mxl_domain_id"), U("mxl_flow_id")})
+                            {
+                                if (params.at(0).at(key).is_null())
+                                {
+                                    params.at(0)[key] = web::json::value::string(U("auto"));
+                                }
+                            }
                             nmos::details::resolve_auto(params.at(0), U("mxl_domain_id"), [this] { return web::json::value::string(us(impl_->config.outputDomainId)); });
                             nmos::details::resolve_auto(params.at(0), U("mxl_flow_id"), [&resource] { return resource.data.at(U("flow_id")); });
                             return;
