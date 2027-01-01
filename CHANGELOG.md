@@ -3,6 +3,10 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Documentation
+
+- README: `REPLAY_LIVE_DELAY_FRAMES=4` is recommended when channels play live. The default stays 2.
+
 ## 1.11.0 (2026-12-29)
 
 ### Changes to know before the update
