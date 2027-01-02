@@ -5,7 +5,7 @@
 import { computed, ref, watch } from "vue";
 import ChannelPicker from "./ChannelPicker.vue";
 import { api, AUX_DEFAULTS, END_ACTIONS, entryTransition, fmtNs, playNs } from "../api.js";
-import { download, startDownload } from "../downloads.js";
+import { asked, download } from "../downloads.js";
 import { act, cameraLabel, channels, clipsById, refreshLists, refreshStatus, state } from "../store.js";
 
 const selectedId = ref("");
@@ -321,8 +321,8 @@ async function play(id) {
         <button
           class="btn secondary"
           :disabled="dirty || !draft.entries.length || download?.state === 'running'"
-          :title="dirty ? 'save first' : `The recordings of the clips one after the other as one MXF file (${download?.codec}): 100 % speed, cuts, no aux track`"
-          @click="startDownload('playlists', selectedId)"
+          :title="dirty ? 'save first' : `One MXF file (${download?.codec}): the original recordings or the finished playlist`"
+          @click="asked = { kind: 'playlists', id: selectedId, name: draft.name || selectedId }"
         >
           Download
         </button>

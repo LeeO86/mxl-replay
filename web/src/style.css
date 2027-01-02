@@ -86,7 +86,7 @@ label { display: block; font-size: .74rem; color: var(--muted); margin: .5rem 0 
 input, select, textarea { width: 100%; background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: .4rem .5rem; font-size: .85rem; font-family: inherit; }
 input.invalid, select.invalid { border-color: var(--bad); }
 input:disabled, select:disabled { opacity: .6; cursor: not-allowed; }
-input[type="checkbox"] { width: auto; }
+input[type="checkbox"], input[type="radio"] { width: auto; }
 textarea { font-family: ui-monospace, monospace; min-height: 220px; }
 pre { background: var(--panel2); padding: .6rem; border-radius: 6px; overflow: auto; font-size: .78rem; max-height: 420px; }
 button.btn { background: var(--accent); color: #fff; border: none; border-radius: 5px; padding: .45rem .9rem; font-size: .85rem; font-weight: 600; cursor: pointer; }
@@ -146,6 +146,7 @@ button.btn[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--text); }
 .chan-state { display: inline-block; margin-left: .45rem; padding: 0 .35rem; border-radius: 3px; font-size: .66rem; letter-spacing: .04em; background: rgba(0, 0, 0, .25); }
 .chan-state.live { color: #fff; background: var(--live); }
 .chan-state.playing { color: #08240f; background: var(--ok); }
+.chan-state.exporting { color: #fff; background: var(--accent); }
 .chan-state.cued { color: #20180a; background: var(--warn); }
 
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; margin-bottom: .9rem; }
@@ -164,6 +165,7 @@ button.btn[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--text); }
 .ov.tc { bottom: .5rem; left: 50%; transform: translateX(-50%); font-family: ui-monospace, monospace; font-size: 1.6rem; padding: .15rem .7rem; font-variant-numeric: tabular-nums; }
 .state-tag { padding: .05rem .4rem; border-radius: 3px; font-size: .72rem; letter-spacing: .05em; }
 .state-tag.live { background: var(--live); color: #fff; }
+.state-tag.exporting { background: var(--accent); color: #fff; }
 .state-tag.playing { background: var(--ok); color: #08240f; }
 .state-tag.paused, .state-tag.cued { background: var(--warn); color: #20180a; }
 .state-tag.ended, .state-tag.idle, .state-tag.black { background: #5d6b7a; color: #fff; }

@@ -56,6 +56,7 @@ add_library(replay-core STATIC
     src/ops/publisher.cpp
     src/ops/child.cpp
     src/app/engine.cpp
+    src/app/exportcard.cpp
     src/app/download.cpp
     src/mxl/io.cpp
     src/nmos/node.cpp

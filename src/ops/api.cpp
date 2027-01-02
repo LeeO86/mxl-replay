@@ -184,13 +184,33 @@ std::string attachment(std::string const& name)
     return "attachment; filename=\"" + plain + "\"; filename*=UTF-8''" + encoded;
 }
 
-// POST /api/v1/clips/{id}/download and /api/v1/playlists/{id}/download.
-HttpResponse startDownload(Engine& engine, bool playlist, std::string const& id)
+// POST /api/v1/clips/{id}/download and /api/v1/playlists/{id}/download: {"kind": "original" (default) | "finished",
+// "channel": the one that stops for a finished clip}.
+HttpResponse startDownload(Engine& engine, bool playlist, std::string const& id, Fields& fields)
 {
+    std::string kind = "original";
+    std::int64_t channel = 0;
+    fields.string("kind", kind);
+    fields.integer("channel", channel);
+    if (!fields.error().empty())
+    {
+        return error(400, fields.error());
+    }
+    if (kind != "original" && kind != "finished")
+    {
+        return error(400, "kind must be original or finished");
+    }
     int status = 0;
     std::string problem;
-    auto const download = engine.startDownload(playlist, id, status, problem);
+    auto const download = engine.startDownload(playlist, id, kind == "finished" ? DownloadKind::Finished : DownloadKind::Original,
+        static_cast<int>(std::clamp<std::int64_t>(channel, 0, 1000)), status, problem);
     return download.empty() ? error(status, problem) : json(202, "{\"id\":\"" + download + "\"}");
+}
+
+// 409 while the channel makes a finished clip: no command reaches it.
+HttpResponse exportingError(Engine& engine, int channel)
+{
+    return error(409, engine.config().channelList[static_cast<std::size_t>(channel - 1)].label + " is exporting a clip; cancel the download to use it");
 }
 
 // A required field that is absent or of the wrong type.
@@ -492,6 +512,10 @@ std::string nmosJson(Engine& engine)
 HttpResponse channelCommand(Engine& engine, int channel, std::string const& action, Json const& body)
 {
     Fields fields(body);
+    if (action != "monitor" && engine.exporting(channel))
+    {
+        return exportingError(engine, channel);
+    }
     if (action == "transport")
     {
         std::string command;
@@ -1154,7 +1178,7 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         }
         if (action == "download" && method == "POST")
         {
-            return startDownload(engine, false, id);
+            return startDownload(engine, false, id, fields);
         }
         if (action == "consolidate" && method == "POST")
         {
@@ -1178,6 +1202,10 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         if (engine.clip(id).id.empty() && engine.playlist(id).id.empty())
         {
             return error(404, "unknown clip or playlist");
+        }
+        if (engine.exporting(channel))
+        {
+            return exportingError(engine, channel);
         }
         auto const state = engine.shotClick(channel, id);
         return json(200, std::string("{\"state\":\"") + shotStateName(state) + "\"}");
@@ -1321,7 +1349,7 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         }
         if (action == "download" && method == "POST")
         {
-            return startDownload(engine, true, id);
+            return startDownload(engine, true, id, fields);
         }
         if ((action == "play" || action == "cue") && method == "POST")
         {
@@ -1342,6 +1370,10 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
             {
                 return error(400, "the playlist has no clip to play");
             }
+            if (engine.exporting(channel))
+            {
+                return exportingError(engine, channel);
+            }
             engine.playPlaylist(channel, id, action == "play");
             return json(200, engine.statusJson());
         }
@@ -1353,6 +1385,10 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         if (!channelOf(channel))
         {
             return error(fields.error().empty() ? 404 : 400, fields.error().empty() ? "unknown channel" : fields.error());
+        }
+        if (engine.exporting(channel))
+        {
+            return exportingError(engine, channel);
         }
         std::string action;
         fields.string("action", action);

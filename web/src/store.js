@@ -48,9 +48,10 @@ export function selectChannel(index) {
   }
 }
 
-/** Channel state shown on buttons and the monitor: live, playing, cued, paused, ended, black. */
+/** Channel state shown on buttons and the monitor: exporting, live, playing, cued, paused, ended, black. */
 export function channelState(c) {
   if (!c) return "idle";
+  if (c.exporting) return "exporting";
   if (c.live) return "live";
   if (c.black) return "black";
   if (c.playing) return "playing";

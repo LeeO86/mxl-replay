@@ -1,11 +1,14 @@
 // Downloads (SPECIFICATION.md §7.1, 1.12.0): a clip's recording, or the recordings of a playlist's clips one after the
-// other, as one MXF file. One at a time, on a thread of its own below the playout's priority.
+// other, as one MXF file; or the finished clip, as a channel would play it. One at a time, on a thread of its own below the
+// playout's priority.
 #include "app/engine.hpp"
 
+#include "flow/cuda_flow.hpp"
 #include "media/jpeg.hpp"
 #include "media/mxf.hpp"
 #include "media/scale.hpp"
 #include "media/timebase.hpp"
+#include "media/v210.hpp"
 #include "util/json.hpp"
 #include "util/logging.hpp"
 
@@ -13,6 +16,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <sstream>
 #include <stdexcept>
@@ -24,63 +28,103 @@ namespace
 constexpr auto kKeepDownload = std::chrono::hours(1);
 constexpr int kDownloadNice = 10;
 
+char const* downloadKindName(DownloadKind kind)
+{
+    return kind == DownloadKind::Finished ? "finished" : "original";
+}
+
 std::uint64_t distance(std::uint64_t a, std::uint64_t b)
 {
     return a > b ? a - b : b - a;
 }
 } // namespace
 
-std::string Engine::startDownload(bool playlist, std::string const& id, int& status, std::string& error)
+std::string Engine::startDownload(bool playlist, std::string const& id, DownloadKind kind, int channel, int& status, std::string& error)
 {
-    auto const period = static_cast<std::uint64_t>(framePeriodNs(config_.format.rateNum, config_.format.rateDen));
-    std::string name;
-    std::vector<ClipRef> clips;
+    std::lock_guard start{downloadStartMutex_};
+    auto const period = framePeriodNs(config_.format.rateNum, config_.format.rateDen);
+    bool const finished = kind == DownloadKind::Finished;
+    DownloadJob job;
+    job.kind = kind;
+    job.channel = finished ? channel : 0;
+    double frames = 0;
     {
         std::lock_guard lock{mutex_};
-        auto const add = [&](std::string const& clipId) {
-            if (auto const clip = catalog_.clip(clipId); !clip.id.empty() && ringOf(clip.camera) != nullptr)
-            {
-                clips.push_back(clip);
-            }
-        };
+        Catalog::Playlist list;
         if (playlist)
         {
-            for (auto const& list : catalog_.playlists())
+            for (auto const& known : catalog_.playlists())
             {
-                if (list.id == id)
+                if (known.id == id)
                 {
-                    name = list.name.empty() ? list.id : list.name;
-                    for (auto const& entry : list.entries)
-                    {
-                        add(entry.clipId);
-                    }
+                    list = known;
+                    job.name = list.name.empty() ? list.id : list.name;
                 }
             }
         }
         else if (auto const clip = catalog_.clip(id); !clip.id.empty())
         {
-            name = clip.name.empty() ? clip.id : clip.name;
-            add(id);
+            job.name = clip.name.empty() ? clip.id : clip.name;
+            list.id = clip.id;
+            PlaylistEntry entry;
+            entry.clipId = clip.id;
+            entry.speed = clip.speed;
+            list.entries.push_back(entry);
         }
+        // Every entry once and without a stop: an entry that would hold, loop or wait for Play is followed by a cut.
+        auto entries = std::move(list.entries);
+        list.entries.clear();
+        list.loop = false;
+        bool runsOn = true;
+        for (auto& entry : entries)
+        {
+            auto const clip = catalog_.clip(entry.clipId);
+            if (clip.id.empty() || ringOf(clip.camera) == nullptr)
+            {
+                continue;
+            }
+            if (!runsOn)
+            {
+                entry.transition = Transition::Cut;
+                entry.audioFrames = -1;
+            }
+            runsOn = entry.end == EndAction::Next && entry.autoAdvance;
+            entry.end = EndAction::Next;
+            entry.autoAdvance = true;
+            auto const length = static_cast<double>(clip.outNs - clip.inNs) / static_cast<double>(period);
+            frames += finished ? std::ceil(length / std::max(kMinClipSpeed, entry.speed)) : std::floor(length) + 1;
+            job.clips.push_back(clip);
+            list.entries.push_back(entry);
+        }
+        if (finished && !job.clips.empty())
+        {
+            list.entries.back().end = EndAction::Freeze;
+            frames += 1; // its OUT
+            if (auto const aux = catalog_.clip(list.aux.source); !aux.id.empty() && ringOf(aux.camera) != nullptr)
+            {
+                job.clips.push_back(aux);
+            }
+        }
+        job.list = std::move(list);
     }
-    if (name.empty())
+    job.frames = static_cast<std::uint64_t>(frames);
+    if (job.name.empty())
     {
         status = 404;
         error = playlist ? "unknown playlist" : "unknown clip";
         return {};
     }
     status = 400;
-    error = clips.empty() ? "there is no clip to download" : downloadCodecProblem(config_.downloadCodec, config_.format);
+    error = job.clips.empty() ? "there is no clip to download" : downloadCodecProblem(config_.downloadCodec, config_.format);
+    if (finished && (channel < 1 || channel > config_.channels))
+    {
+        error = "a finished clip needs the channel that stops while it is made";
+    }
     if (!error.empty())
     {
         return {};
     }
-    std::uint64_t frames = 0;
-    for (auto const& clip : clips)
-    {
-        frames += (clip.outNs - clip.inNs) / period + 1;
-    }
-    auto const seconds = static_cast<double>(frames) * static_cast<double>(period) / 1e9;
+    auto const seconds = frames * static_cast<double>(period) / 1e9;
     error = noRoomFor(static_cast<std::uint64_t>(seconds * downloadBytesPerSecond(config_.downloadCodec, config_.format, busChannels(config_.audioTracks))),
         "download (the file, ");
     if (!error.empty())
@@ -88,53 +132,114 @@ std::string Engine::startDownload(bool playlist, std::string const& id, int& sta
         status = 507;
         return {};
     }
-    std::string made;
     {
         std::lock_guard lock{downloadMutex_};
-        if (download_.state == "running")
+        status = 409;
+        error = download_.state == "running" ? "a download is being made; try again when it is ready" : std::string{};
+        if (!error.empty())
         {
-            status = 409;
-            error = "a download is being made; try again when it is ready";
             return {};
         }
-        made = "download-" + std::to_string(++downloadSerial_);
+        // Taken before the channel stops: two requests never stop one each.
+        job.id = "download-" + std::to_string(++downloadSerial_);
         download_ = Download{};
-        download_.id = made;
-        download_.name = name;
+        download_.id = job.id;
+        download_.name = job.name;
         download_.state = "running";
+        download_.kind = kind;
+        download_.channel = job.channel;
+    }
+    // Ends the last one first: its file is removed, and its channel is free.
+    downloadThread_ = std::jthread{};
+    if (finished)
+    {
+        error = beginExport(channel);
+        if (!error.empty())
+        {
+            std::lock_guard lock{downloadMutex_};
+            download_ = Download{};
+            return {};
+        }
     }
     // Kept until the file is made: a deleted clip's frames too.
-    for (auto const& clip : clips)
+    for (auto const& clip : job.clips)
     {
         ringOf(clip.camera)->protect(clip.inNs, clip.outNs);
     }
-    // Ends the last one first: its file is removed.
-    downloadThread_ = std::jthread([this, made, clips = std::move(clips), frames](std::stop_token const& stop) { runDownload(stop, made, clips, frames); });
+    auto const made = job.id;
+    downloadThread_ = std::jthread([this, job = std::move(job)](std::stop_token const& stop) { runDownload(stop, job); });
     return made;
 }
 
-void Engine::runDownload(std::stop_token const& stop, std::string const& id, std::vector<ClipRef> const& clips, std::uint64_t frames)
+bool Engine::exporting(int channel) const
 {
-    ::setpriority(PRIO_PROCESS, 0, kDownloadNice); // this thread, and the encoder's threads it starts
+    std::lock_guard lock{mutex_};
+    return channel >= 1 && channel <= static_cast<int>(channels_.size()) && channels_[static_cast<std::size_t>(channel - 1)].exporting;
+}
+
+std::string Engine::beginExport(int channel)
+{
+    std::lock_guard lock{mutex_};
+    auto& runtime = runtimeOf(channel);
+    auto const& label = channelConfig(channel).label;
+    if (runtime.tslLh == 1 || runtime.tslText == 1)
+    {
+        return label + " is on air (red tally)";
+    }
+    for (auto const& other : config_.channelList)
+    {
+        if (channel == 1 && other.index > 1 && other.lockToFirst)
+        {
+            return other.label + " is locked to " + label + " and would stop too";
+        }
+    }
+    runtime.exporting = true;
+    runtime.scheduler.playing = false;
+    runtime.mix.active = false;
+    runtime.fadeFramesLeft = 2; // silent: nothing to fade out when it comes back
+    // Its workers leave the GPU to the export.
+    runtime.ahead->plan({});
+    runtime.decodeAhead->plan(nullptr, 0);
+    logInfo("export_channel_stopped", {{"channel", std::to_string(channel)}, {"label", label}});
+    return {};
+}
+
+void Engine::endExport(int channel)
+{
+    std::lock_guard lock{mutex_};
+    runtimeOf(channel).exporting = false;
+    stop(channel);
+    logInfo("export_channel_free", {{"channel", std::to_string(channel)}, {"label", channelConfig(channel).label}});
+}
+
+void Engine::runDownload(std::stop_token const& stop, DownloadJob const& job)
+{
+    ::setpriority(PRIO_PROCESS, 0, kDownloadNice); // this thread, and the threads it starts
     auto const began = std::chrono::steady_clock::now();
+    auto const& id = job.id;
     auto const path = downloadPath(id);
+    bool const finished = job.kind == DownloadKind::Finished;
     std::string problem;
     std::uint64_t bytes = 0;
     std::error_code ec;
-    logInfo("download_started", {{"id", id}, {"clips", std::to_string(clips.size())}, {"frames", std::to_string(frames)},
-                                    {"codec", downloadCodecName(config_.downloadCodec)}});
+    logInfo("download_started", {{"id", id}, {"kind", downloadKindName(job.kind)}, {"clips", std::to_string(job.list.entries.size())},
+                                    {"frames", std::to_string(job.frames)}, {"codec", downloadCodecName(config_.downloadCodec)}});
     try
     {
-        writeDownload(stop, id, path, clips, frames);
+        finished ? writeFinished(stop, job) : writeOriginal(stop, job);
         bytes = std::filesystem::file_size(path);
     }
     catch (std::exception const& ex)
     {
         problem = ex.what();
     }
-    for (auto const& clip : clips)
+    for (auto const& clip : job.clips)
     {
         ringOf(clip.camera)->unprotect(clip.inNs, clip.outNs);
+    }
+    if (finished)
+    {
+        endExport(job.channel);
     }
     std::unique_lock lock{downloadMutex_};
     bool const mine = download_.id == id && !stop.stop_requested();
@@ -163,22 +268,107 @@ void Engine::runDownload(std::stop_token const& stop, std::string const& id, std
     std::filesystem::remove(path, ec);
 }
 
-void Engine::writeDownload(std::stop_token const& stop, std::string const& id, std::string const& path, std::vector<ClipRef> const& clips, std::uint64_t frames)
+void Engine::downloadProgress(std::string const& id, double progress)
+{
+    std::lock_guard lock{downloadMutex_};
+    if (download_.id == id)
+    {
+        download_.progress = progress;
+    }
+}
+
+// Throws when the recording of a clip is gone from the buffer.
+void Engine::checkRecorded(ClipRef const& clip) const
+{
+    if (distance(ringOf(clip.camera)->nearestNs(clip.inNs), clip.inNs) > 1000000000ull)
+    {
+        throw std::runtime_error("the recording of " + clip.name + " is no longer there");
+    }
+}
+
+// What the channel would play, from the first frame of the first entry to the last one's OUT: the same render, on
+// a clock of its own that waits for nothing.
+void Engine::writeFinished(std::stop_token const& stop, DownloadJob const& job)
+{
+    gpuPrepareThread(GpuPriority::Flow);
+    auto const& house = config_.format;
+    for (std::size_t i = 0; i < job.list.entries.size(); ++i)
+    {
+        checkRecorded(job.clips[i]);
+    }
+    auto made = std::make_unique<Export>();
+    made->runtime = makeRuntime(kExportChannel);
+    made->list = job.list;
+    for (auto const& clip : job.clips)
+    {
+        made->clips[clip.id] = clip;
+    }
+    auto const& first = job.clips.front();
+    {
+        std::lock_guard lock{mutex_};
+        made->config = channelConfig(job.channel);
+        made->config.index = kExportChannel;
+        made->config.lockToFirst = false;
+        made->config.idlePlaylist.clear();
+        export_ = std::move(made);
+        auto& runtime = export_->runtime;
+        runtime.playlistId = job.list.id;
+        runtime.playlistIndex = 0;
+        cueClip(kExportChannel, first, &job.list.entries.front());
+        // The first grain's step lands on IN.
+        runtime.scheduler.positionNs -= static_cast<std::int64_t>(std::llround(runtime.scheduler.speed * static_cast<double>(runtime.scheduler.framePeriodNs)));
+        runtime.fadeFramesLeft = 2; // from silence: its sound fades in, and a slow start has none to fade out
+        runtime.auxRestart = true;
+        runtime.scheduler.playing = true;
+        runtime.shot.state = ShotState::Playing;
+    }
+    // Ended whatever happens; its workers stop without the engine lock.
+    struct End
+    {
+        Engine& engine;
+        ~End()
+        {
+            std::unique_ptr<Export> last;
+            std::lock_guard lock{engine.mutex_};
+            last.swap(engine.export_);
+        }
+    } const end{*this};
+    MxfWriter writer(downloadPath(job.id), config_.downloadCodec, house, busChannels(config_.audioTracks), first.inNs);
+    Frame10 picture;
+    picture.allocate(house.width, house.height);
+    auto const start = timestampToIndex(house.rateNum, house.rateDen, first.inNs);
+    bool playing = true;
+    for (std::uint64_t done = 0; playing; ++done)
+    {
+        if (stop.stop_requested())
+        {
+            throw std::runtime_error("stopped");
+        }
+        auto const grain = render(kExportChannel, indexToTimestamp(house.rateNum, house.rateDen, start + done));
+        unpackV210(grain.v210.data(), 0, picture);
+        writer.add(picture, grain.audio);
+        {
+            std::lock_guard lock{mutex_};
+            playing = export_->runtime.scheduler.playing; // it stops on the last OUT
+        }
+        downloadProgress(job.id, std::min(1.0, static_cast<double>(done + 1) / static_cast<double>(job.frames)));
+    }
+    writer.finish();
+}
+
+void Engine::writeOriginal(std::stop_token const& stop, DownloadJob const& job)
 {
     auto const& house = config_.format;
     auto const period = static_cast<std::uint64_t>(framePeriodNs(house.rateNum, house.rateDen));
     int const bus = busChannels(config_.audioTracks);
-    MxfWriter writer(path, config_.downloadCodec, house, bus, clips.front().inNs);
+    MxfWriter writer(downloadPath(job.id), config_.downloadCodec, house, bus, job.clips.front().inNs);
     std::uint64_t done = 0;
     Frame10 picture;
     Frame10 decoded;
-    for (auto const& clip : clips)
+    for (auto const& clip : job.clips)
     {
         auto const* ring = ringOf(clip.camera);
-        if (distance(ring->nearestNs(clip.inNs), clip.inNs) > 1000000000ull)
-        {
-            throw std::runtime_error("the recording of " + clip.name + " is no longer there");
-        }
+        checkRecorded(clip);
         for (auto tai = clip.inNs; tai <= clip.outNs; tai += period)
         {
             if (stop.stop_requested())
@@ -214,12 +404,7 @@ void Engine::writeDownload(std::stop_token const& stop, std::string const& id, s
             }
             audio.resize(static_cast<std::size_t>(samples) * static_cast<std::size_t>(bus), 0.f);
             writer.add(picture, audio);
-            ++done;
-            std::lock_guard lock{downloadMutex_};
-            if (download_.id == id)
-            {
-                download_.progress = static_cast<double>(done) / static_cast<double>(frames);
-            }
+            downloadProgress(job.id, static_cast<double>(++done) / static_cast<double>(job.frames));
         }
     }
     writer.finish();
@@ -243,6 +428,7 @@ std::string Engine::readyDownload(std::string const& id, std::string& name) cons
 
 bool Engine::removeDownload(std::string const& id)
 {
+    std::lock_guard start{downloadStartMutex_};
     std::lock_guard lock{downloadMutex_};
     if (id.empty() || download_.id != id)
     {
@@ -257,7 +443,7 @@ std::string Engine::downloadJson() const
 {
     std::lock_guard lock{downloadMutex_};
     std::ostringstream out;
-    out << "{\"codec\":\"" << downloadCodecName(config_.downloadCodec) << "\",\"id\":\"" << download_.id << "\",\"name\":\"" << jsonEscape(download_.name)
+    out << "{\"codec\":\"" << downloadCodecName(config_.downloadCodec) << "\",\"kind\":\"" << downloadKindName(download_.kind) << "\",\"channel\":" << download_.channel << ",\"id\":\"" << download_.id << "\",\"name\":\"" << jsonEscape(download_.name)
         << "\",\"state\":\"" << download_.state << "\",\"progress\":" << download_.progress << ",\"bytes\":" << download_.bytes << ",\"error\":\""
         << jsonEscape(download_.error) << "\"}";
     return out.str();

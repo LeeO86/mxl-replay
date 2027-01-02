@@ -168,7 +168,7 @@ How mxl-replay meets the contract for MXL media functions. Status: met, gap, or 
 | RT-5 | not applicable | No real-time scheduling. |
 | GPU-1 | met | Optional (README); 264 to 272 MiB with one channel, measured on an NVIDIA A16 (`CHANGELOG.md` 1.8.6). |
 | GPU-2 | met | Without a GPU `interpolate` becomes `blend`; `mxl_replay_info{backend}` shows the active path. |
-| GPU-3 | gap | Works on a shared GPU (README, `CHANGELOG.md` 1.8.x), and no NVENC encodes with x264. A full GPU was not tested. |
+| GPU-3 | gap | Works on a shared GPU (README, `CHANGELOG.md` 1.8.x), and no NVENC encodes with x264. The export of a finished clip leaves the GPU to the other outputs (specification §7.1). A full GPU was not tested. |
 | CLS-1 | not applicable | Not a gateway. |
 | CLS-2 | not applicable | Not a permanent function. |
 | CLS-3 | not applicable | Not a gateway. |
