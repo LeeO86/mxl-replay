@@ -23,6 +23,7 @@ Versions follow [Semantic Versioning](https://semver.org).
 - **Download the finished clip**: the download asks for the original recording or the finished clip, with speeds, interpolated slow motion, transitions and the aux track, as on air. The finished clip stops one output that you choose: it shows "Exporting…" without sound until the file is ready. The other outputs and the recording go on. API: `POST …/download {"kind":"finished","channel":n}`.
 - **Saved setups** in Settings: the modes of every channel, the jog sound, your keys and what you listen to, kept on the replay under a name. Load one on any browser, or export and import it as a file.
 - **The LSM page has a clip list** below the speed: a playlist in short form and the recorded clips, newest first. Drag to reorder the playlist or to add a clip to it. A click on a clip cues it, the next plays it, the next pauses it. Speeds, end actions and transitions stay on the Playlists page.
+- **Log `recording_audio_missing`** when a camera's audio has no samples for single frames: the flow, the reason (the source was late, or the replay was), and how many frames.
 
 ### Fixed
 
