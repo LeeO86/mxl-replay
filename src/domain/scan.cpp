@@ -8,6 +8,8 @@
 #include <sys/file.h>
 #include <unistd.h>
 
+#include <cerrno>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -225,11 +227,18 @@ bool removeOwnDomain(std::string const& directory, std::string const& id, std::s
         logWarn("domain_cleanup_skipped", {{"path", directory}, {"reason", "another process writes a flow in it"}});
         return true;
     }
-    std::filesystem::remove_all(directory, ec);
-    if (ec)
+    // Only what MXL and ensureOutputDomain put there; a link is removed, not followed. The directory goes when it is empty then.
+    for (auto const& entry : std::filesystem::directory_iterator(directory, ec))
     {
-        error = ec.message();
-        return false;
+        auto const name = entry.path().filename().string();
+        if (name.ends_with(".mxl-flow") || name.starts_with(".mxl-tmp-") || name == "options.json" || name == "domain_def.json")
+        {
+            std::filesystem::remove_all(entry.path(), ec);
+        }
+    }
+    if (::rmdir(directory.c_str()) != 0)
+    {
+        logWarn("domain_directory_kept", {{"path", directory}, {"reason", std::strerror(errno)}});
     }
     return true;
 }

@@ -97,6 +97,7 @@ if(REPLAY_BUILD_TESTS)
         tests/unit/test_tracks.cpp
         tests/unit/test_audio_engine.cpp
         tests/unit/test_download.cpp
+        tests/unit/test_limits.cpp
     )
     target_link_libraries(unit-tests PRIVATE replay-core)
     target_compile_options(unit-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)

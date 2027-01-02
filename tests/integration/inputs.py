@@ -10,6 +10,7 @@ Part 2: a flow with another rate, raster or scan is refused with its reason; the
 when the flow is made again in the house format.
 Part 3: the picture is straight in every raster (MXL pads a v210 line to 128 bytes), in and out.
 Part 4: 1080i25: field order through record, play, slow motion and jog.
+Part 5: a source with a very short history is recorded as long as MXL gives out its grains, else refused.
 """
 
 import json
@@ -49,12 +50,12 @@ def http(path, body=None, method="GET", port=WEB):
         return reply.read().decode()
 
 
-def make_domain(path, domain_id):
+def make_domain(path, domain_id, history_ms=200):
     os.makedirs(path, exist_ok=True)
     with open(path + "/domain_def.json", "w") as out:
         json.dump({"id": domain_id, "label": "source"}, out)
     with open(path + "/options.json", "w") as out:
-        out.write('{"urn:x-mxl:option:history_duration/v1.0":200000000}')
+        out.write('{"urn:x-mxl:option:history_duration/v1.0":%d}' % (history_ms * 1000000))
 
 
 def level(y):
@@ -573,6 +574,32 @@ def interlaced():
     stop()
 
 
+# Part 5
+def history(name, video_format, grain_ms, recorded, refused, *options):
+    """Histories of `recorded` grains are recorded without a gap, one of `refused` grains gives its reason."""
+    start(name, video_format)
+    for grains in (*recorded, refused, 10):
+        reset()
+        make_domain(source, DOMAIN_ID, grains * grain_ms)
+        reasons = metric("record_unsupported_total", 'reason="history_too_short"')
+        write(*options)
+        if grains == refused:
+            ok = wait_for(lambda: route() == "unsupported", 5) is not None
+            reasons = metric("record_unsupported_total", 'reason="history_too_short"') - reasons
+            time.sleep(1)
+            expect(f"{name} {grains} grains", ok and reasons == 1 and not camera()["recording"], f"state {route()}, refused {reasons:.0f}")
+            continue
+        wait_for(lambda: camera()["recording"] and route("audio") == "running", 5)
+        time.sleep(1)
+        frames, dropped = metric("record_frames_total"), metric("record_dropped_total")
+        time.sleep(4)
+        frames, dropped = metric("record_frames_total") - frames, metric("record_dropped_total") - dropped
+        rate = 25 if "i25" in video_format else 50
+        expect(f"{name} {grains} grains", abs(frames - 4 * rate) <= rate / 5 and dropped <= 2 and near(luma(), OLD_Y) and sound() > 0.2,
+               f"state {route()}, {frames:.0f} frames in 4 s, {dropped:.0f} dropped, sound {sound():.2f}")
+    stop()
+
+
 try:
     if not ONLY or any(wanted(name) for name in [case.__name__ for case in CASES] + ["invalid_grains"]):
         sources()
@@ -582,6 +609,10 @@ try:
         raster("raster_720", 1280, 720)
     if wanted("interlaced"):
         interlaced()
+    if wanted("history"):
+        history("history", "192x108p50", 20, (2, 3, 4), 1)
+    if wanted("history_interlaced"):
+        history("history_interlaced", "1080i25", 20, (3, 4, 6), 2, "--width", 1920, "--height", 1080, "--rate", 25, "--interlace", "tff")
 finally:
     stop_writers()
     if replay is not None and replay.poll() is None:

@@ -133,6 +133,11 @@ struct VideoInputMode
 };
 [[nodiscard]] VideoInputMode videoInputMode(std::string const& flowDef, VideoFormat const& house);
 
+// How many frames behind the current one a flow with `grainCount` grains of history is read: 2, or less when it
+// keeps fewer. MXL gives out only the newest grainCount - 1 grains. -1 when it never has a whole frame to read
+// (an interlaced frame is two grains).
+[[nodiscard]] int readBehind(std::uint32_t grainCount, bool interlaced);
+
 class MxlBridge
 {
 public:

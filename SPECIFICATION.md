@@ -529,7 +529,8 @@ The flow step (1–5) is a module behind one interface:
 - Status: `download` with `codec`, `kind`, `channel` (0 for an original), `id`, `name`, `state` (empty, `running`, `ready`, `failed`), `progress`, `bytes`
   and `error`. Log: `download_started`, `download_ready`, `download_failed`.
 - `GET /api/v1/downloads/{id}` sends the file on a thread of its own; `DELETE` stops it or removes the file. The
-  files are in `REPLAY_STORAGE_DIR/downloads` (emptied at start), at most one, for an hour.
+  files are in `REPLAY_STORAGE_DIR/.mxl-replay-downloads` (at start, a leftover `download-<n>.mxf` is removed, nothing
+  else), at most one, for an hour.
 
 ---
 
@@ -587,7 +588,7 @@ audio and timecode mode, lock to the first channel, play on red light (§8.8) an
 tally; config import/export as one JSON document) — like the siblings.
 Saved setups (1.12.0, in Settings): the channels' modes, play on red light and lock, the jog sound, the
 keyboard map and the listening choice under a name. The page makes and applies the document; the server
-keeps it (`/api/v1/setups?name=…`, `GET`, `PUT`, `DELETE`, a JSON object up to 64 KB).
+keeps it (`/api/v1/setups?name=…`, `GET`, `PUT`, `DELETE`, a JSON object up to 64 KB with `"kind": "mxl-replay-setup"`, else 400).
 
 ### 8.4 Controllers
 
@@ -626,6 +627,9 @@ start goes on.
 plays (camera 0: the output), and `POST /api/v1/jog-audio {"enable"}` switches the jog sound.
 `GET /api/v1/config/export` and `POST /api/v1/config/import` exchange one JSON
 document. There are no secret settings.
+`WEB_PORT` refuses a write or a WebSocket whose `Origin` is not its `Host` or `X-Forwarded-Host`
+(403) and sends no CORS headers but those of `/widgets` (§8.7). Its limits for heads, bodies and
+connections are in the README ("Operation"); `/livez` and `/readyz` are answered above them too.
 
 ---
 
@@ -821,7 +825,7 @@ started or while it stopped, do not count),
 `storage_write_failed_total` (frames lost to a full disk or an I/O error), `storage_write_failing`
 (1 while they are lost; `write_error` per camera in the status),
 `phase_missing_total`, `record_unsupported_total{camera,reason}` (a routed flow that
-cannot be recorded, once per flow: `interlaced`, 1.7.1; `interlaced_bff`, `interlaced_rate`, `rate`, `raster`, 1.8.0),
+cannot be recorded, once per flow: `interlaced`, 1.7.1; `interlaced_bff`, `interlaced_rate`, `rate`, `raster`, 1.8.0; `history_too_short`),
 `record_invalid_total` (grains that are invalid or were never completed: not recorded),
 `record_audio_missing_total` (frames stored without audio although an audio flow is connected),
 `input_missing_samples_total{input}` (audio samples, per channel, of frames whose audio was not there in time or
@@ -864,7 +868,7 @@ Deployment:
   (`docker/third-party.sh` makes it in the build); the licence texts are in `/usr/share/doc/mxl-replay/`. NVENC needs `video` in `NVIDIA_DRIVER_CAPABILITIES`.
 - Pod network, uid 1000, no `hostIPC`. On SIGTERM: release MXL readers and writers,
   DELETE the node from the registry, and with `MXL_CLEANUP_ON_EXIT=true` remove only
-  the function's own output domain (not while another process writes a flow in it), and stop the own MediaMTX. Exit codes 0, 75
+  the function's own output domain (MXL's files, and the directory when it is empty then; not while another process writes a flow in it), and stop the own MediaMTX. Exit codes 0, 75
   (including a port that will not bind), 78, 143.
 
 ---

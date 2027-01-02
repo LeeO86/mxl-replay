@@ -120,6 +120,15 @@ try:
     expect("track states", status["cameras"][0]["audio_states"][:3] == ["running"] * 3, str(status["cameras"][0]["audio_states"]))
     expect("meters", len(status["channels"][0]["levels"]) == 14 and abs(status["channels"][0]["levels"][9] + 8) < 0.5, str(status["channels"][0]["levels"]))
 
+    # One track's source is late for a moment: the log says which flow, and how the read ended.
+    writers["Stereo"].send_signal(signal.SIGSTOP)
+    time.sleep(0.2)
+    writers["Stereo"].send_signal(signal.SIGCONT)
+    line = lambda: next((entry for entry in map(json.loads, open(work + "/log.txt")) if entry["event"] == "recording_audio_missing" and entry["track"] == "audio"), {})
+    wait_for(line, 5)
+    expect("audio missing for a moment: logged", line().get("flow") == flow_id(21) and line()["reason"] == "too_early" and int(line()["frames"]) > 0
+           and -20 < int(line()["read_after_ms"]) < 200, str(line()))
+
     # One track's source goes away: only this one is silent.
     writers["Stereo"].send_signal(signal.SIGKILL)
     quiet = wait_for(lambda: close(peaks(flows["Stereo"]), [0, 0]), 5)

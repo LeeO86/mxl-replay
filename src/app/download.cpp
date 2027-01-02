@@ -48,6 +48,7 @@ std::string Engine::startDownload(bool playlist, std::string const& id, Download
     job.kind = kind;
     job.channel = finished ? channel : 0;
     double frames = 0;
+    std::vector<std::int64_t> lengths; // of the finished entries, at their speed
     {
         std::lock_guard lock{mutex_};
         Catalog::Playlist list;
@@ -92,14 +93,16 @@ std::string Engine::startDownload(bool playlist, std::string const& id, Download
             entry.end = EndAction::Next;
             entry.autoAdvance = true;
             auto const length = static_cast<double>(clip.outNs - clip.inNs) / static_cast<double>(period);
-            frames += finished ? std::ceil(length / std::max(kMinClipSpeed, entry.speed)) : std::floor(length) + 1;
+            frames += std::floor(length) + 1;
+            lengths.push_back(static_cast<std::int64_t>(std::ceil(length / std::max(kMinClipSpeed, entry.speed))) * static_cast<std::int64_t>(period));
             job.clips.push_back(clip);
             list.entries.push_back(entry);
         }
         if (finished && !job.clips.empty())
         {
             list.entries.back().end = EndAction::Freeze;
-            frames += 1; // its OUT
+            // Transitions overlap the entries; and the last OUT.
+            frames = static_cast<double>(playlistRemainingNs(list.entries, lengths, 0, lengths.front(), static_cast<std::int64_t>(period)) / static_cast<std::int64_t>(period) + 1);
             if (auto const aux = catalog_.clip(list.aux.source); !aux.id.empty() && ringOf(aux.camera) != nullptr)
             {
                 job.clips.push_back(aux);
@@ -248,6 +251,7 @@ void Engine::runDownload(std::stop_token const& stop, DownloadJob const& job)
         download_.state = problem.empty() ? "ready" : "failed";
         download_.error = problem;
         download_.bytes = bytes;
+        download_.progress = problem.empty() ? 1.0 : download_.progress;
     }
     if (mine && problem.empty())
     {
