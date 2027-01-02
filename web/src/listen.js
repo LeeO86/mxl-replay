@@ -68,8 +68,10 @@ function select() {
   if (now && (now.camera !== camera || now.track !== track.key)) channelPost("monitor", { camera, track: track.key });
 }
 
-watch(() => [listen.on, active.value?.index], open);
-watch(() => [listen.on, listen.camera, listen.track, active.value?.index], select);
+// Lists of getters: one getter that returns a list would run at every status (ten times a second).
+const channel = () => active.value?.index;
+watch([() => listen.on, channel], open);
+watch([() => listen.on, () => listen.camera, () => listen.track, channel], select);
 watch(
   () => [listen.camera, listen.track, listen.volume],
   () => {

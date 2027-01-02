@@ -87,8 +87,8 @@ of sequences beyond playlists, compressed outputs, HDR.
 ### 4.1 Inputs
 
 - `REPLAY_INPUTS` inputs (default 4, max 12 at 1080p50 — limit from measurement).
-  Each input is a **camera** with one video receiver and one audio receiver
-  (BCP-007-03), group hint `<camera label>:Video` / `:Audio`.
+  Each input is a **camera** with one video receiver and one audio receiver per audio
+  track (§5.4; BCP-007-03), group hint `<camera label>:Video` / `:<track label>` (default `Audio`).
 - Receiver behaviour as all media functions: activation accepted before the flow
   exists (`waiting`, retry), IS-04 `subscription` updated, domain scan of the MXL
   root including mirror domains.
@@ -166,7 +166,8 @@ of sequences beyond playlists, compressed outputs, HDR.
   segments again.
 - Video stored as **JPEG 4:2:2** per frame (intra-frame, so any frame decodes
   independently), quality configurable (default 92), via nvJPEG or CPU fallback.
-  Audio stored as float32 PCM per camera.
+  Audio stored as float32 PCM per camera, all tracks interleaved (§5.4). Each frame says how many
+  channels it has (1.12.0); a stereo frame is stored as before.
 - **Buffer duration** per camera configurable (default 2 h). On start the recorder
   checks free space and refuses buffer durations that do not fit, with a clear
   message. Sizing formula and measured bitrates per format documented in the README
@@ -242,7 +243,10 @@ of sequences beyond playlists, compressed outputs, HDR.
 
 - **Live / E2E**: channel follows a camera live (minimal delay).
 - **Scrub**: move the play position back in the buffer by frames, seconds or with a
-  jog control; the picture follows frame-accurately (paused). In an interlaced house a
+  jog control; the picture follows frame-accurately (paused), and each step plays one frame of sound
+  at the new position (1.12.0), to find a mark by ear: at any jog speed, in both directions, in every
+  audio mode, with a 5 ms crossfade from the sound before. `REPLAY_JOG_AUDIO=false`, or the switch in
+  Settings, turns it off. The sound is on the channel's output too. In an interlaced house a
   step is one frame (two fields); field-accurate jog and slow motion are out of scope: a
   paused or repeated woven frame shows both its fields, so fast motion combs, and `blend`
   and `interpolate` work on woven frames.
@@ -292,6 +296,24 @@ Per channel (and stored per clip), `motion_mode`:
 
 ### 5.4 Audio
 
+- **Tracks** (1.12.0): `REPLAY_AUDIO_TRACKS`, a JSON list of `{"key", "label", "format"}`, is the one
+  layout of every camera and every channel. `format` is `mono`, `stereo`, `5.1`, `5.1.4`, `7.1.4` or a
+  number of channels; 16 channels in all tracks together. Every track is an MXL flow with its own
+  receiver and sender. Unset: one stereo track, `{"key":"audio","label":"Audio","format":"stereo"}`,
+  with the ids and labels from before. The NMOS ids come from `key` (1 to 32 of `a-z 0-9 - _`), so a
+  label can change; the key `audio` has the old ids. The label is the role in the group hint.
+- A track without a route, or whose source delivers nothing, is silent; the others go on. A source with
+  fewer channels than the track leaves the rest silent, more are left out, and a mono source plays on
+  the first two channels. All tracks of a frame together wait for late samples at most one frame.
+- Inside, the channels of all tracks lie next to each other in the order of the list. A recording made
+  with another layout plays its channels in that order.
+- **Uploads** keep all channels of all audio streams of the file (at most 16), and each clip has an
+  `audio_map`: for every channel of the layout the channel of the file, or -1 for silence. It starts in
+  the file's order (one channel: on both sides of the first track with two or more) and can be changed
+  at any time. With the one stereo track a file is mixed down to stereo, as before. Audio items stay
+  stereo and play on the first track with two or more channels.
+- **Meters**: the peak of each channel of every camera and every output in the status (`levels`, dBFS,
+  falling 13 dB a second), ten times a second.
 - At 100 %: audio plays normally, frame-accurate with video.
 - Below 100 % (default `slowmo_audio=mute`): audio fades out over 2 frames. Options:
   `mute` (default), `stretch` (pitch-preserving time-stretch, phase vocoder with WSOLA
@@ -520,7 +542,10 @@ The flow step (1–5) is a module behind one interface:
   click on a clip is a shotbox click (cue, play, pause). Speeds, end actions, transitions and the
   aux track stay on the Playlists page.
 - Clip inspector: edit IN/OUT frame-accurately, speed, modes, end action, name,
-  colour, tags.
+  colour, tags; for an upload which channel of the file plays where (§5.4).
+- Audio meters next to the monitor and below each camera, grouped by track (1.12.0). In the WebRTC
+  mode a click on a track, or a shortcut, listens to it (§8.6), with a volume for this browser. The
+  choice (output or camera, and track) moves along when another channel is selected.
 
 ### 8.3 Other pages
 
@@ -563,6 +588,8 @@ away: the body has `nmos_registered` (asked every 5 s, not in the request), as t
 `nmos_registered`. It never waits for camera inputs. The body also has `timing_trusted`:
 false (and `timing_untrusted` in the log) when the kernel's TAI offset is not 37 s; the
 start goes on.
+`POST /api/v1/channels/{n}/monitor {"camera","track"}` chooses what the channel's audio monitor
+plays (camera 0: the output), and `POST /api/v1/jog-audio {"enable"}` switches the jog sound.
 `GET /api/v1/config/export` and `POST /api/v1/config/import` exchange one JSON
 document. There are no secret settings.
 
@@ -576,7 +603,13 @@ document. There are no secret settings.
 - `webrtc`: **one mosaic** of every channel output and every camera input (phase 1),
   composed on the GPU (on the CPU without one) and encoded **once** as H.264 with NVENC;
   libx264 only when NVENC cannot be opened, which is logged (`preview_nvenc_unavailable`).
-  The camera and channel JPEG pictures answer 404; clip thumbnails stay. No audio.
+  The camera and channel JPEG pictures answer 404; clip thumbnails stay.
+  - **Audio monitor** (1.12.0): one Opus stream (48 kHz stereo, 160 kbit/s) per channel,
+    `<prefix>/monitor-<n>`, always published. It plays one track of the channel's output or of a
+    camera. The choice is the channel's, so two pages on one channel hear the same. Surround is
+    mixed down (centre and surrounds -3 dB, height -6 dB, no LFE), numbered channels go odd left and
+    even right. Each stream has a thread and a queue of 40 to 160 ms; recording and playout never
+    wait for it. `GET /api/v1/preview/map` lists them (`monitors`). The `jpeg` mode has none.
   - Layout: channels at 640×360, three a row, then cameras at 480×270, four a row; the
     canvas is as wide as its widest row and is scaled down to fit 1920×1080 when taller.
     Every edge is even. `GET /api/v1/preview/map` gives the mode, canvas size, frame rate,
@@ -679,14 +712,14 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
 - One Node, one Device; deterministic UUIDv5 IDs from `NMOS_SEED`, including the
   default output domain id. `NMOS_LABEL` sets the node label and the device label.
   `NMOS_TAGS` is added to the node and the device. Group hints stay on the resources.
-- Inputs: per camera video + audio receivers; phase groups: N video receivers + one
+- Inputs: per camera one video receiver and one audio receiver per track (§5.4); phase groups: N video receivers + one
   audio receiver, grouped (`<camera>:Video Phase k`). Video receivers' caps:
   `interlace_mode` `progressive`, in an interlaced house also `interlaced_tff` (§4.1).
   The caps also limit `grain_rate`, `frame_width` and
   `frame_height` to the house's. The video flows say `interlaced_tff` at the frame rate and the
   data flows and sources the field rate (§5.5).
-- Outputs: per channel video, audio and data (`video/smpte291`) senders with Sources
-  and Flows, grouped (`<channel>:Video|Audio|Data`). Each sender's active connection
+- Outputs: per channel video, audio (one per track, §5.4) and data (`video/smpte291`) senders with
+  Sources and Flows, grouped (`<channel>:Video|<track label>|Data`). Each sender's active connection
   carries `mxl_domain_id` and `mxl_flow_id`. Flow IDs change only when the
   house format changes.
 - Receivers accept an IS-05 PATCH (`sender_id`, `master_enable`, `transport_params`,
@@ -727,6 +760,8 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
 | `REPLAY_FLOW_MODULE` | `dis-cuda` (`ofa` optional) |
 | `REPLAY_INTERP_PRESET` | `balanced` |
 | `REPLAY_SLOWMO_AUDIO` | `mute` |
+| `REPLAY_AUDIO_TRACKS` | unset: one stereo track (§5.4) |
+| `REPLAY_JOG_AUDIO` | `true` |
 | `REPLAY_INPUT_STALL_S` | 2 (seconds without a recorded grain before `recording_stopped`) |
 | `REPLAY_STATE_DIR` (second name `STATE_DIR`) | `/config` (catalog, imported settings, IS-05 routes and senders) |
 | `MXL_DOMAIN_SCAN_PATH` / `MXL_OUTPUT_DOMAIN_DIR` / `MXL_OUTPUT_DOMAIN_ID` | `/Volumes/mxl` / `/Volumes/mxl/replay-<seed-short>` / UUIDv5 from `NMOS_SEED` |
@@ -759,7 +794,7 @@ was skipped with a picture that was dropped or invalid; it also counts while the
 `input_flow_opens_total{camera,kind}` (how often a flow was opened), `buffer_seconds`, `jpeg_encode_seconds`,
 `record_last_frame_age_seconds` (since the newest recorded frame, counted from the
 process start at most; also `last_frame_age_s` per camera in the status); per channel
-`channel_state`, `sender_enabled{channel,sender}` (`video`, `audio`, `data`), `speed`, `motion_mode` (info), `late_grains_total`,
+`channel_state`, `sender_enabled{channel,sender}` (`video`, `audio`, `data`; an audio track with another key: `audio-<key>`), `speed`, `motion_mode` (info), `late_grains_total`,
 `frame_gpu_seconds` (histogram by stage: decode, flow, interpolate, pack; only `flow` is
 measured, 1.4.1), `playout_seconds{channel,stage}` and `playout_repeated_pictures_total` (§5.1, 1.8.3),
 `decode_ahead_frames_total{channel,result}` and `decode_ahead_wait_seconds{channel}` (§5.1, 1.8.5),
@@ -813,6 +848,9 @@ Deployment:
   timecode ANC matches source time; upload a file and play it as a clip; NMOS IS-05
   activation of an input before the flow exists.
 - NMOS conformance: AMWA IS-04-01, IS-05-01, IS-05-02, BCP-007-03-01.
+- Audio tracks (1.12.0): unit tests for the layout, the maps, the meters, recording and playout, the
+  jog and the monitor's mix and queue; `tests/integration/audio_tracks.py` runs 5.1.4, stereo and two
+  mono tracks as MXL flows, with a source that goes away and a sender that is switched off.
 - Previews (1.4.0): unit tests for the mode selection, never both, the tile map, the
   canvas, `/widgets`, the CSP and CORS headers, the resync counter and the audio stall
   watch; `tests/integration/preview.sh` runs the JPEG mode, the WebRTC mode with the

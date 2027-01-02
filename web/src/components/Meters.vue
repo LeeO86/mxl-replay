@@ -18,7 +18,7 @@ const title = (track) =>
 
 <template>
   <div class="meters" role="group" :aria-label="`${name} audio levels`">
-    <button v-for="t in tracks" :key="t.key" type="button" class="meter" :class="{ heard: heard(t) }" :aria-pressed="heard(t)" :aria-label="`Listen to ${name} ${t.label}`" :title="title(t)" :style="{ flexGrow: t.channels.length }" @click="listenTo(camera, t.key)">
+    <button v-for="t in tracks" :key="t.key" type="button" class="meter" :class="{ heard: heard(t) }" :aria-pressed="heard(t)" :aria-label="`Listen to ${name} ${t.label}`" :title="title(t)" :style="{ flexGrow: t.channels.length + 2 }" @click="listenTo(camera, t.key)">
       <span class="bars">
         <span v-for="(c, i) in t.channels" :key="c" class="bar"><span :style="{ clipPath: `inset(calc(100% - ${height(levels[t.first + i])}) 0 0 0)` }"></span></span>
       </span>
