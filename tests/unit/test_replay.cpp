@@ -870,9 +870,9 @@ TEST_CASE("a live channel is silent while its camera records nothing")
         picture.fill(300, 512, 512);
         engine.ingestVideo(1, 1, base + frame * period, std::move(picture));
     };
-    // Live is two frames behind; the peak of each grain.
+    // Live is four frames behind; the peak of each grain.
     auto const peak = [&](std::uint64_t frame) {
-        auto const audio = engine.render(1, base + (frame + 2) * period).audio;
+        auto const audio = engine.render(1, base + (frame + 4) * period).audio;
         return *std::max_element(audio.begin(), audio.end());
     };
     for (std::uint64_t frame = 0; frame < 10; ++frame)
@@ -920,14 +920,14 @@ TEST_CASE("engine plays camera audio and an upload made after recording")
         frame.fill(300, 512, 512);
         engine.ingestVideo(1, 1, tai, std::move(frame));
     }
-    // Live, two frames behind: the output carries frame 2's audio.
-    auto const live = engine.render(1, base + 4 * period);
+    // Live, four frames behind: the output carries frame 2's audio.
+    auto const live = engine.render(1, base + 6 * period);
     REQUIRE(live.audio.size() == 960 * 2);
     CHECK(live.audio.front() == doctest::Approx(0.27F));
     CHECK(live.audio.back() == doctest::Approx(0.27F));
     // The audio also goes to the callback, once per grain, before render returns the picture (1.8.7).
     std::vector<std::vector<float>> early;
-    auto const next = engine.render(1, base + 5 * period, [&early](std::vector<float> const& audio) { early.push_back(audio); });
+    auto const next = engine.render(1, base + 7 * period, [&early](std::vector<float> const& audio) { early.push_back(audio); });
     REQUIRE(early.size() == 1);
     CHECK(early.front() == next.audio);
     CHECK(early.front().front() == doctest::Approx(0.28F));
@@ -1086,16 +1086,16 @@ TEST_CASE("a pause fades out over the audio that follows the last grain, not ove
         frame.fill(300, 512, 512);
         engine.ingestVideo(1, 1, tai, std::move(frame));
     }
-    // Live, two frames behind: frame 8. Paused there, the fade reads frames 9 and 10.
-    CHECK(engine.render(1, base + 10 * period).audio.front() == doctest::Approx(0.18F));
+    // Live, four frames behind: frame 8. Paused there, the fade reads frames 9 and 10.
+    CHECK(engine.render(1, base + 12 * period).audio.front() == doctest::Approx(0.18F));
     engine.pause(1);
-    auto const first = engine.render(1, base + 11 * period).audio;
+    auto const first = engine.render(1, base + 13 * period).audio;
     CHECK(first.front() == doctest::Approx(0.19F));
     CHECK(first.back() == doctest::Approx(0.095F));
-    auto const second = engine.render(1, base + 12 * period).audio;
+    auto const second = engine.render(1, base + 14 * period).audio;
     CHECK(second.front() == doctest::Approx(0.10F));
     CHECK(second.back() == doctest::Approx(0.F));
-    CHECK(engine.render(1, base + 13 * period).audio.front() == doctest::Approx(0.F));
+    CHECK(engine.render(1, base + 15 * period).audio.front() == doctest::Approx(0.F));
     std::filesystem::remove_all(dir);
 }
 
