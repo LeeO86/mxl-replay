@@ -25,6 +25,13 @@
 
 namespace replay
 {
+int readBehind(std::uint32_t grainCount, bool interlaced)
+{
+    auto const count = static_cast<std::int64_t>(grainCount);
+    auto const spare = interlaced ? count - 3 : count - 2;
+    return spare < 0 ? -1 : static_cast<int>(std::min<std::int64_t>(interlaced ? spare / 2 : spare, 2));
+}
+
 VideoInputMode videoInputMode(std::string const& flowDef, VideoFormat const& house)
 {
     Json def;
@@ -529,6 +536,7 @@ void MxlBridge::readInput(int camera, int phase)
         // Video only: how long the flow keeps a grain, and whether the reader waits for its writer.
         std::uint64_t historyNs = 0;
         ReaderWait wait;
+        int behind = 2; // readBehind()
         // An interlaced flow (VideoInputMode): its fields are woven into `frame`.
         bool interlaced = false;
         std::vector<std::uint8_t> frame;
@@ -863,7 +871,13 @@ void MxlBridge::readInput(int camera, int phase)
         }
         if (!same || input.path != before)
         {
-            auto const mode = videoInputMode(readFlowDef(input.instance, route.flowId), cfg.format);
+            auto mode = videoInputMode(readFlowDef(input.instance, route.flowId), cfg.format);
+            mxlFlowConfigInfo info{};
+            input.behind = mxlFlowReaderGetConfigInfo(input.reader, &info) == MXL_STATUS_OK ? readBehind(info.discrete.grainCount, mode.interlaced) : 2;
+            if (mode.unsupported.empty() && input.behind < 0)
+            {
+                mode.unsupported = "history_too_short";
+            }
             auto const& reason = mode.unsupported;
             input.interlaced = mode.interlaced;
             input.frame.assign(mode.interlaced ? v210Size(cfg.format.width, cfg.format.height) : 0, 0);
@@ -897,9 +911,10 @@ void MxlBridge::readInput(int camera, int phase)
                 input.historyNs = (info.discrete.grainCount - 1) * static_cast<std::uint64_t>(grainNs);
             }
         }
-        // Stay two grains behind the current index, as before, and read every grain since the last one.
+        // Stay two frames behind the current index (less with a short history), and read every frame since the last one.
         auto const now = mxlTimestampToIndex(&rate, mxlGetTime());
-        auto const last = now > 2 ? now - 2 : now;
+        auto const behind = static_cast<std::uint64_t>(input.behind);
+        auto const last = now > behind ? now - behind : now;
         if (input.next == 0 || input.next > last + 1)
         {
             input.next = last;
@@ -968,6 +983,12 @@ void MxlBridge::readInput(int camera, int phase)
             input.signalNs = mxlGetTime();
             if (valid)
             {
+                if (input.behind < 2 && !input.interlaced)
+                {
+                    // With a short history the writer uses this grain again soon: not after the wait for the audio.
+                    input.frame.assign(payload, payload + info.grainSize);
+                    payload = input.frame.data();
+                }
                 if (withAudio)
                 {
                     // Taken by the next frame this phase stores, which is this grain's.

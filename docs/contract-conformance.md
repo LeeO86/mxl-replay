@@ -32,7 +32,7 @@ How mxl-replay meets the contract for MXL media functions. Status: met, gap, or 
 | MXL-11 | met | One commit per frame, the hint is the same number (960 at 50p; 1601 at 29.97, where commits are 1601 and 1602). `src/mxl/io.cpp`. |
 | MXL-12 | met | `tests/integration/inputs.py`: the source is stopped, removed, replaced or moved in 19 ways; new picture and new sound within 3 s. A live channel keeps the last picture while the camera is away (silent; the same test checks both); the status and `recording_stopped` say that nothing is recorded. Copied flow files that nobody writes are opened again every 2 s. |
 | MXL-13 | met | `record_dropped_total`, `record_invalid_total`, `record_audio_missing_total` per camera, `input_missing_samples_total` per input. |
-| MXL-14 | gap | SHOULD: the readers wait for each grain, there is no setting for a read delay. `REPLAY_LIVE_DELAY_FRAMES` delays the live output. |
+| MXL-14 | gap | SHOULD: there is no setting for a read delay. The readers are two frames behind, at most what the history of the source allows (`tests/integration/inputs.py`). `REPLAY_LIVE_DELAY_FRAMES` delays the live output. |
 | MXL-15 | met | Commit in `docker/Dockerfile` and `.github/workflows/ci.yaml`. |
 | MXL-16 | not applicable | A rule for the whole installation; the commit is in the label `io.dmf.mxl.revision` and in `mxl_replay_info`. |
 | MXL-17 | met | A change of the commit gets an entry of its own in `CHANGELOG.md`; there is none in 1.11.0. |
@@ -75,16 +75,16 @@ How mxl-replay meets the contract for MXL media functions. Status: met, gap, or 
 | NET-4 | met | `deploy/k8s/deployment.yaml` uses the pod network. |
 | NET-5 | met | `TSL_ENABLE` is `false` by default. |
 | NET-6 | met | The built-in MediaMTX takes RTSP on 127.0.0.1 only (`tests/unit/test_preview.cpp`). |
-| NET-7 | gap | In WebRTC mode without `PREVIEW_WHEP_URL` / `PREVIEW_HLS_URL` the page uses the plain HTTP ports of the built-in MediaMTX. SHOULD: the UI uses absolute paths and does not work under a sub-path. |
+| NET-7 | gap | In WebRTC mode without `PREVIEW_WHEP_URL` / `PREVIEW_HLS_URL` the page uses the plain HTTP ports of the built-in MediaMTX. SHOULD: the UI uses absolute paths and does not work under a sub-path. A proxy must pass `Host` or `X-Forwarded-Host` (README "Operation"). |
 | NET-8 | gap | SHOULD: an upload is one request. |
 | HLT-1 | met | `tests/unit/test_replay.cpp` "engine answers livez while the buffer is indexed" and "livez: a media thread that makes no pass for 10 s". |
 | HLT-2 | met | `tests/integration/nmos_state.py`, `tests/unit/test_replay.cpp` "readyz waits for the first registration, a registry lost later keeps it". "Registered" means that the Query API has listed the node; after an unclean end this can still be the old record. |
 | HLT-3 | met | Inputs are not part of it. |
-| HLT-4 | gap | Web port: under 100 ms with stalled clients (`tests/integration/slow_client.sh`). The NMOS port (nmos-cpp) has no limit on idle connections and shares the file handles of the process. Not measured under full GPU load. |
+| HLT-4 | gap | Web port: under 100 ms with stalled clients (`tests/integration/slow_client.sh`), and answered at the connection limit (`tests/unit/test_limits.cpp`). The NMOS port (nmos-cpp) has no limit on idle connections and shares the file handles of the process. Not measured under full GPU load. |
 | HLT-5 | met | `tests/unit/test_replay.cpp` "engine answers livez while the buffer is indexed". |
 | HLT-6 | met | README "Exit codes"; 75, 78 and 143 tested with the image. |
 | SHD-1 | met | 143 after 3.5 s, tested with the image; the domain is removed; the node is deleted (`tests/integration/replay.sh`). |
-| SHD-2 | met | `tests/unit/test_replay.cpp` "output domain is created once and only removed when the id matches"; not while another instance writes in it, `tests/integration/nmos_state.py`. |
+| SHD-2 | met | `tests/unit/test_replay.cpp` "output domain is created once and only removed when the id matches"; not while another instance writes in it, `tests/integration/nmos_state.py`; only MXL's files, `tests/unit/test_limits.cpp`. |
 | SHD-3 | met | Work still running after `SHUTDOWN_TIMEOUT_S` is abandoned; MediaMTX is stopped. |
 | SHD-4 | met | 7.9 s with a dead registry, tested with the image. |
 | SHD-5 | met | SIGKILL and start with the domain left behind: ready again after 0.3 s, clips kept (by hand, small buffer). |
@@ -98,7 +98,7 @@ How mxl-replay meets the contract for MXL media functions. Status: met, gap, or 
 | STA-7 | gap | Older catalogs are read (`tests/unit/test_replay.cpp` "a catalog from before playlist loops gets the column"). SHOULD: the catalog has no version, so there is no message for a newer one. |
 | STA-8 | met | `REPLAY_STORAGE_DIR`; clips refer to camera and time. |
 | STA-9 | gap | The start goes on, but clips whose recording is missing are not reported. |
-| STA-10 | met | `<REPLAY_STORAGE_DIR>/incoming` and `/downloads`, emptied at start (specification §7). |
+| STA-10 | met | `<REPLAY_STORAGE_DIR>/incoming` and `/.mxl-replay-downloads`; the start removes only the replay's own leftovers (`tests/unit/test_limits.cpp`). |
 | STA-11 | met | Full state volume (by hand): recording goes on, `routes.json` and the catalog stay good, the log says `catalog_write_failed` or `state_write_failed`. A clip or playlist change that cannot be saved is answered with 507 and changes nothing (`tests/unit/test_replay.cpp` "a change that cannot be saved is answered with 507 and leaves everything as it was"). Full buffer disk: `storage_write_failing`. |
 | STA-12 | met | Only an idle playlist plays at start, when it is set. |
 | STA-13 | not applicable | There are no secrets. |

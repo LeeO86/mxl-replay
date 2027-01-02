@@ -30,6 +30,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -297,11 +298,18 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     }
     libraryDir_ = config_.storageDir + "/library";
     std::filesystem::create_directories(libraryDir_, ec);
-    // Upload bodies a crash (or an OOM kill) left behind.
-    std::filesystem::remove_all(uploadDirectory(), ec);
-    std::filesystem::create_directories(uploadDirectory(), ec);
-    std::filesystem::remove_all(downloadDirectory(), ec);
-    std::filesystem::create_directories(downloadDirectory(), ec);
+    // Upload bodies and downloads a crash (or an OOM kill) left behind. Other files there are not the replay's.
+    for (auto const& [folder, own] : {std::pair{uploadDirectory(), std::regex("body-[A-Za-z0-9]{6}")}, std::pair{downloadDirectory(), std::regex("download-[0-9]+\\.mxf")}})
+    {
+        std::filesystem::create_directories(folder, ec);
+        for (auto const& entry : std::filesystem::directory_iterator(folder, ec))
+        {
+            if (std::filesystem::is_regular_file(entry.symlink_status(ec)) && std::regex_match(entry.path().filename().string(), own))
+            {
+                std::filesystem::remove(entry.path(), ec);
+            }
+        }
+    }
     readFreeBytes();
     freeBytesThread_ = std::jthread([this](std::stop_token const& stop) {
         std::mutex mutex;

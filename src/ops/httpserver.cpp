@@ -75,6 +75,13 @@ std::string peerOf(int fd)
 constexpr std::size_t kMaxQueuedBytes = 1 << 20;
 // A client that takes nothing of its answer for this long is dropped.
 constexpr auto kSendStall = std::chrono::seconds(30);
+constexpr std::size_t kMaxHead = 64 * 1024;
+constexpr auto kHeadTime = std::chrono::seconds(10);
+constexpr std::size_t kMaxBody = 16 * 1024 * 1024; // in memory: a configuration import is the largest
+constexpr std::size_t kMaxBodies = 64 * 1024 * 1024; // all of them; up to kMaxHead each is always taken
+constexpr auto kBodyTime = std::chrono::seconds(60);
+constexpr std::size_t kMaxServed = 256;      // requests, WebSockets and file downloads at once
+constexpr std::size_t kMaxConnections = 512; // with those that have not sent a request yet
 
 std::string statusText(int status)
 {
@@ -88,6 +95,8 @@ std::string statusText(int status)
         return "Accepted";
     case 400:
         return "Bad Request";
+    case 403:
+        return "Forbidden";
     case 404:
         return "Not Found";
     case 405:
@@ -98,6 +107,8 @@ std::string statusText(int status)
         return "Length Required";
     case 413:
         return "Payload Too Large";
+    case 431:
+        return "Request Header Fields Too Large";
     case 507:
         return "Insufficient Storage";
     case 500:
@@ -199,6 +210,33 @@ struct BodyFile
 };
 } // namespace
 
+bool originAllowed(std::string const& origin, std::string const& host, std::string const& forwardedHost)
+{
+    if (origin.empty())
+    {
+        return true;
+    }
+    auto const scheme = origin.find("://");
+    if (scheme == std::string::npos || origin.find_first_of(", \t") != std::string::npos)
+    {
+        return false;
+    }
+    // Lower case, the first host of a proxy's list, without the default ports.
+    auto const normal = [](std::string const& text) {
+        auto name = lower(text.substr(0, text.find_first_of(", \t")));
+        for (std::string const port : {":80", ":443"})
+        {
+            if (name.ends_with(port))
+            {
+                return name.substr(0, name.size() - port.size());
+            }
+        }
+        return name;
+    };
+    auto const site = normal(origin.substr(scheme + 3));
+    return !site.empty() && (site == normal(host) || site == normal(forwardedHost));
+}
+
 struct HttpServer::Impl
 {
     int listenFd = -1;
@@ -221,6 +259,11 @@ struct HttpServer::Impl
         std::chrono::steady_clock::time_point lastSent = std::chrono::steady_clock::now();
         std::shared_ptr<BodyFile> body; // set while a body goes to a file
         std::chrono::steady_clock::time_point lastData = std::chrono::steady_clock::now();
+        // The head has arrived: this connection counts as served (kMaxServed).
+        bool served = false;
+        std::size_t bodyLength = 0; // of a body that arrives in memory
+        // When the connection, its body or its answer began (kHeadTime, kBodyTime).
+        std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
     };
     std::mutex connMu;
     std::vector<Conn> conns;
@@ -247,28 +290,57 @@ struct HttpServer::Impl
         }
     }
 
-    void startWorker(int fd, HttpRequest request)
+    // Runs `work` on a thread of its own, which closes `fd` at the end. False when no thread can be made.
+    bool startThread(int fd, std::shared_ptr<std::atomic<bool>> const& handled, std::function<void()> work)
+    {
+        try
+        {
+            auto done = std::make_shared<std::atomic<bool>>(false);
+            std::lock_guard lock{workerMu};
+            workers.reserve(workers.size() + 1);
+            workers.push_back(Worker{std::thread([fd, work = std::move(work), handled, done] {
+                try
+                {
+                    work();
+                }
+                catch (std::exception const& ex)
+                {
+                    logWarn("http_connection_ended", {{"reason", ex.what()}});
+                }
+                ::close(fd);
+                handled->store(true);
+                done->store(true);
+            }),
+                handled, done});
+            return true;
+        }
+        catch (std::exception const& ex)
+        {
+            logWarn("http_connection_refused", {{"reason", ex.what()}});
+            return false;
+        }
+    }
+
+    bool startWorker(int fd, HttpRequest const& request)
     {
         auto handled = std::make_shared<std::atomic<bool>>(false);
-        auto done = std::make_shared<std::atomic<bool>>(false);
-        std::lock_guard lock{workerMu};
-        workers.push_back(Worker{std::thread([this, fd, request = std::move(request), handled, done] {
+        bool const started = startThread(fd, handled, [this, fd, request, handled] {
             auto const message = responseText(handle(request));
             ::unlink(request.bodyPath.c_str());
             handled->store(true);
             sendAll(fd, message.data(), message.size());
-            ::close(fd);
-            done->store(true);
-        }),
-            handled, done});
+        });
+        if (!started)
+        {
+            ::unlink(request.bodyPath.c_str());
+        }
+        return started;
     }
 
     // Sends response.file. A client that takes nothing for kSendStall, or the server's stop, ends it.
-    void startFile(int fd, HttpResponse response)
+    bool startFile(int fd, HttpResponse const& response)
     {
-        auto done = std::make_shared<std::atomic<bool>>(false);
-        std::lock_guard lock{workerMu};
-        workers.push_back(Worker{std::thread([this, fd, response = std::move(response), done] {
+        return startThread(fd, std::make_shared<std::atomic<bool>>(true), [this, fd, response] {
             int const file = ::open(response.file.c_str(), O_RDONLY | O_CLOEXEC);
             struct stat info{};
             if (file < 0 || ::fstat(file, &info) != 0)
@@ -302,10 +374,7 @@ struct HttpServer::Impl
             {
                 ::close(file);
             }
-            ::close(fd);
-            done->store(true);
-        }),
-            std::make_shared<std::atomic<bool>>(true), done});
+        });
     }
 
     // Requests with a body file in progress: received or handled.
@@ -322,6 +391,23 @@ struct HttpServer::Impl
             count += worker.handled->load() ? 0 : 1;
         }
         return count;
+    }
+
+    // Connections with a request, WebSockets and threads (kMaxServed).
+    std::size_t servedCount()
+    {
+        auto const count = std::count_if(conns.begin(), conns.end(), [](Conn const& conn) { return conn.fd >= 0 && conn.served; });
+        std::lock_guard lock{workerMu};
+        return static_cast<std::size_t>(count) + workers.size();
+    }
+
+    static bool fromHere(HttpRequest const& request)
+    {
+        auto const header = [&](char const* name) {
+            auto const found = request.headers.find(name);
+            return found == request.headers.end() ? std::string{} : found->second;
+        };
+        return originAllowed(header("origin"), header("host"), header("x-forwarded-host"));
     }
 
     void reapWorkers(bool all)
@@ -369,362 +455,465 @@ struct HttpServer::Impl
     {
         while (run.load())
         {
-            std::vector<pollfd> fds;
-            fds.push_back(pollfd{listenFd, POLLIN, 0});
+            // What a round lost by an exception is closed by the time limits.
+            try
             {
-                std::lock_guard lock{connMu};
-                for (auto const& conn : conns)
-                {
-                    fds.push_back(pollfd{conn.fd, static_cast<short>(POLLIN | (conn.out.empty() ? 0 : POLLOUT)), 0});
-                }
+                round();
             }
-            if (::poll(fds.data(), static_cast<nfds_t>(fds.size()), 200) < 0)
+            catch (std::exception const& ex)
             {
-                continue;
+                logWarn("http_round_failed", {{"reason", ex.what()}});
             }
-            if (!fds.empty() && (fds[0].revents & POLLIN) != 0)
-            {
-                int const fd = ::accept(listenFd, nullptr, nullptr);
-                if (fd >= 0)
-                {
-                    // The loop never waits for a client (MSG_DONTWAIT). An upload's answer is sent
-                    // by its worker thread; a client that stops reading holds that worker 2 s at most.
-                    timeval timeout{2, 0};
-                    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-                    Conn conn;
-                    conn.fd = fd;
-                    conn.peer = peerOf(fd);
-                    std::lock_guard lock{connMu};
-                    conns.push_back(std::move(conn));
-                }
-            }
-            reapWorkers(false);
-            struct Job
-            {
-                int fd = -1;
-                HttpRequest request;
-                bool fixed = false; // `response` is the answer (no handler)
-                HttpResponse response;
-            };
-            std::vector<Job> jobs;
-            std::vector<int> drop;
-            std::vector<int> handedOff; // owned by a worker now: removed from conns, not closed
-            // A body file is complete: its handler runs on a worker, or a refusal is sent.
-            auto finishBody = [&](Conn& conn) {
-                auto body = std::move(conn.body);
-                if (!body->refusal && !body->error.empty() && bodyFiles.failed)
-                {
-                    bodyFiles.failed(body->request, body->length, 500, body->error);
-                }
-                if (body->refusal || !body->error.empty())
-                {
-                    jobs.push_back(Job{conn.fd, {}, true, body->refusal ? *body->refusal : errorResponse(500, body->error)});
-                    return;
-                }
-                ::close(body->fd);
-                body->fd = -1;
-                body->request.bodyPath = body->path;
-                body->path.clear(); // the worker removes it
-                startWorker(conn.fd, std::move(body->request));
-                handedOff.push_back(conn.fd);
-            };
-            {
-                std::unique_lock lock{connMu};
-                auto const now = std::chrono::steady_clock::now();
-                for (std::size_t i = 1; i < fds.size() && i - 1 < conns.size(); ++i)
-                {
-                    if ((fds[i].revents & (POLLIN | POLLHUP | POLLERR)) == 0)
-                    {
-                        continue;
-                    }
-                    auto& conn = conns[i - 1];
-                    char buf[65536];
-                    auto const n = ::recv(conn.fd, buf, sizeof(buf), 0);
-                    if (n <= 0)
-                    {
-                        drop.push_back(conn.fd);
-                        continue;
-                    }
-                    conn.lastData = now;
-                    if (conn.closeAfter)
-                    {
-                        continue; // answered; more input is not read as a new request
-                    }
-                    if (conn.body)
-                    {
-                        // Only this thread changes `conns`: the disk write does not hold up broadcast().
-                        auto const body = conn.body;
-                        lock.unlock();
-                        body->write(buf, std::min<std::size_t>(static_cast<std::size_t>(n), body->remaining));
-                        lock.lock();
-                        if (conn.body->remaining == 0)
-                        {
-                            finishBody(conn);
-                        }
-                        continue;
-                    }
-                    conn.buffer.append(buf, buf + n);
-                    if (conn.websocket)
-                    {
-                        if (!conn.buffer.empty() && (static_cast<unsigned char>(conn.buffer[0]) & 0x0f) == 0x8)
-                        {
-                            drop.push_back(conn.fd);
-                        }
-                        conn.buffer.clear();
-                        continue;
-                    }
-                    auto const headerEnd = conn.buffer.find("\r\n\r\n");
-                    if (headerEnd == std::string::npos)
-                    {
-                        continue;
-                    }
-                    std::string const head = conn.buffer.substr(0, headerEnd);
-                    std::size_t bodyLen = 0;
-                    bool badLength = false;
-                    bool lengthSeen = false;
-                    HttpRequest request;
-                    std::istringstream lines(head);
-                    std::string requestLine;
-                    std::getline(lines, requestLine);
-                    if (!requestLine.empty() && requestLine.back() == '\r')
-                    {
-                        requestLine.pop_back();
-                    }
-                    std::istringstream rl(requestLine);
-                    std::string target;
-                    rl >> request.method >> target;
-                    auto const q = target.find('?');
-                    if (q == std::string::npos)
-                    {
-                        request.path = target;
-                    }
-                    else
-                    {
-                        request.path = target.substr(0, q);
-                        request.query = target.substr(q + 1);
-                    }
-                    std::string line;
-                    while (std::getline(lines, line))
-                    {
-                        if (!line.empty() && line.back() == '\r')
-                        {
-                            line.pop_back();
-                        }
-                        auto const colon = line.find(':');
-                        if (colon == std::string::npos)
-                        {
-                            continue;
-                        }
-                        auto key = lower(line.substr(0, colon));
-                        auto value = line.substr(colon + 1);
-                        while (!value.empty() && value.front() == ' ')
-                        {
-                            value.erase(value.begin());
-                        }
-                        request.headers[key] = value;
-                        if (key == "content-length")
-                        {
-                            // Digits only, and the same value when repeated (RFC 9110 §8.6).
-                            while (!value.empty() && (value.back() == ' ' || value.back() == '\t'))
-                            {
-                                value.pop_back();
-                            }
-                            bool const digits = !value.empty() && value.size() <= 15 &&
-                                                std::all_of(value.begin(), value.end(), [](char c) { return c >= '0' && c <= '9'; });
-                            auto const parsed = digits ? static_cast<std::size_t>(std::stoull(value)) : 0;
-                            badLength = badLength || !digits || (lengthSeen && parsed != bodyLen);
-                            bodyLen = parsed;
-                            lengthSeen = true;
-                        }
-                    }
-                    bool const bodyFile = bodyFiles.match && bodyFiles.match(request.method, request.path);
-                    // A body-file request answered here: the answer, and the `failed` hook.
-                    auto const refuse = [&](HttpResponse const& response, std::string const& reason) {
-                        if (bodyFile && bodyFiles.failed)
-                        {
-                            bodyFiles.failed(request, bodyLen, response.status, reason);
-                        }
-                        jobs.push_back(Job{conn.fd, {}, true, response});
-                        conn.buffer.clear();
-                    };
-                    if (badLength)
-                    {
-                        refuse(errorResponse(400, "invalid Content-Length"), "invalid Content-Length");
-                        continue;
-                    }
-                    if (bodyFile && request.headers.count("transfer-encoding") != 0)
-                    {
-                        static char const kChunked[] = "the upload needs a Content-Length (no chunked transfer)";
-                        refuse(errorResponse(411, kChunked), kChunked);
-                        continue;
-                    }
-                    if (bodyLen > 0 && bodyFile)
-                    {
-                        // To a file in bodyFiles.directory as it arrives, not into memory (1.8.2).
-                        auto body = std::make_shared<BodyFile>();
-                        body->remaining = bodyLen;
-                        if (bodyFiles.maxActive > 0 && activeBodies() >= bodyFiles.maxActive)
-                        {
-                            body->refusal = errorResponse(409, "an upload is already running; try again when it is stored");
-                        }
-                        else if (bodyFiles.admit)
-                        {
-                            body->refusal = bodyFiles.admit(request, bodyLen);
-                        }
-                        auto const expect = request.headers.find("expect");
-                        bool const continues = expect != request.headers.end() && lower(expect->second) == "100-continue";
-                        if (body->refusal && bodyFiles.failed)
-                        {
-                            bodyFiles.failed(request, bodyLen, body->refusal->status, errorText(*body->refusal));
-                        }
-                        if (continues && body->refusal)
-                        {
-                            // The client waits for 100 Continue: answer now, it does not send the body.
-                            jobs.push_back(Job{conn.fd, {}, true, *body->refusal});
-                            conn.buffer.clear();
-                            continue;
-                        }
-                        if (continues)
-                        {
-                            static char const kContinue[] = "HTTP/1.1 100 Continue\r\n\r\n";
-                            conn.out += kContinue; // sent at the end of this round, without waiting
-                        }
-                        if (!body->refusal)
-                        {
-                            std::string pattern = bodyFiles.directory + "/body-XXXXXX";
-                            body->fd = ::mkstemp(pattern.data());
-                            if (body->fd < 0)
-                            {
-                                body->error = std::string("the upload could not be written: ") + std::strerror(errno);
-                            }
-                            else
-                            {
-                                body->path = pattern;
-                                if (bodyFiles.started)
-                                {
-                                    bodyFiles.started(request, bodyLen);
-                                }
-                            }
-                        }
-                        body->length = bodyLen;
-                        body->request = std::move(request);
-                        auto const have = std::min<std::size_t>(conn.buffer.size() - (headerEnd + 4), bodyLen);
-                        body->write(conn.buffer.data() + headerEnd + 4, have);
-                        conn.buffer.clear();
-                        conn.body = std::move(body);
-                        if (conn.body->remaining == 0)
-                        {
-                            finishBody(conn);
-                        }
-                        continue;
-                    }
-                    if (conn.buffer.size() < headerEnd + 4 + bodyLen)
-                    {
-                        continue;
-                    }
-                    request.body = conn.buffer.substr(headerEnd + 4, bodyLen);
-                    conn.buffer.erase(0, headerEnd + 4 + bodyLen);
-                    jobs.push_back(Job{conn.fd, std::move(request)});
-                }
-                // A body that stopped arriving: the connection is closed and its file removed.
-                for (auto const& conn : conns)
-                {
-                    if (conn.body && bodyFiles.stallSeconds > 0 && now - conn.lastData > std::chrono::seconds(bodyFiles.stallSeconds) &&
-                        std::find(drop.begin(), drop.end(), conn.fd) == drop.end())
-                    {
-                        logWarn("upload_stalled", {{"path", conn.body->request.path}, {"remaining_bytes", std::to_string(conn.body->remaining)}});
-                        if (!conn.body->refusal && bodyFiles.failed)
-                        {
-                            bodyFiles.failed(conn.body->request, conn.body->length, 0, "the body stopped arriving");
-                        }
-                        drop.push_back(conn.fd);
-                    }
-                }
-            }
-            std::vector<int> upgraded;
-            std::vector<std::pair<int, std::string>> replies; // queued on the connection below
-            for (auto const& job : jobs)
-            {
-                HttpResponse response = job.fixed ? job.response : handle(job.request);
-                if (response.websocket)
-                {
-                    auto const keyIt = job.request.headers.find("sec-websocket-key");
-                    auto const key = keyIt == job.request.headers.end() ? std::string{} : keyIt->second;
-                    auto const digest = sha1(std::string(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
-                    auto const accept = base64Encode(digest.data(), digest.size());
-                    std::string upgrade = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept +
-                                          "\r\n\r\n";
-                    replies.emplace_back(job.fd, std::move(upgrade));
-                    upgraded.push_back(job.fd);
-                    continue;
-                }
-                if (!response.file.empty())
-                {
-                    startFile(job.fd, std::move(response));
-                    handedOff.push_back(job.fd);
-                    continue;
-                }
-                replies.emplace_back(job.fd, responseText(response));
-            }
+        }
+    }
+
+    void round()
+    {
+        std::vector<pollfd> fds;
+        fds.push_back(pollfd{listenFd, POLLIN, 0});
+        {
             std::lock_guard lock{connMu};
-            auto const now = std::chrono::steady_clock::now();
-            for (auto& conn : conns)
+            for (auto const& conn : conns)
             {
-                for (auto& [fd, text] : replies)
+                fds.push_back(pollfd{conn.fd, static_cast<short>(POLLIN | (conn.out.empty() ? 0 : POLLOUT)), 0});
+            }
+        }
+        if (::poll(fds.data(), static_cast<nfds_t>(fds.size()), 200) < 0)
+        {
+            return;
+        }
+        bool full = false; // no room for another connection
+        if (!fds.empty() && (fds[0].revents & POLLIN) != 0)
+        {
+            int const fd = ::accept(listenFd, nullptr, nullptr);
+            if (fd >= 0)
+            {
+                // The loop never waits for a client (MSG_DONTWAIT). An upload's answer is sent
+                // by its worker thread; a client that stops reading holds that worker 2 s at most.
+                timeval timeout{2, 0};
+                ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+                Conn conn;
+                conn.fd = fd;
+                conn.peer = peerOf(fd);
+                std::lock_guard lock{connMu};
+                conns.push_back(std::move(conn));
+                full = conns.size() > kMaxConnections;
+            }
+            else if (errno == EMFILE || errno == ENFILE)
+            {
+                full = true;
+            }
+        }
+        reapWorkers(false);
+        struct Job
+        {
+            int fd = -1;
+            HttpRequest request;
+            bool fixed = false; // `response` is the answer (no handler)
+            HttpResponse response;
+        };
+        std::vector<Job> jobs;
+        std::vector<int> drop;
+        auto answer = [&](Conn& conn, Job job) {
+            conn.since = std::chrono::steady_clock::now();
+            jobs.push_back(std::move(job));
+        };
+        // A body file is complete: its handler runs on a worker, or a refusal is sent.
+        auto finishBody = [&](Conn& conn) {
+            auto body = std::move(conn.body);
+            if (!body->refusal && !body->error.empty() && bodyFiles.failed)
+            {
+                bodyFiles.failed(body->request, body->length, 500, body->error);
+            }
+            if (body->refusal || !body->error.empty())
+            {
+                answer(conn, Job{conn.fd, {}, true, body->refusal ? *body->refusal : errorResponse(500, body->error)});
+                return;
+            }
+            ::close(body->fd);
+            body->fd = -1;
+            body->request.bodyPath = body->path;
+            body->path.clear(); // the worker removes it
+            if (startWorker(conn.fd, body->request))
+            {
+                conn.fd = -1; // the worker's now
+            }
+            else
+            {
+                answer(conn, Job{conn.fd, {}, true, errorResponse(503, "no thread for the request")});
+            }
+        };
+        {
+            std::unique_lock lock{connMu};
+            auto const now = std::chrono::steady_clock::now();
+            for (std::size_t i = 1; i < fds.size() && i - 1 < conns.size(); ++i)
+            {
+                if ((fds[i].revents & (POLLIN | POLLHUP | POLLERR)) == 0)
                 {
-                    if (fd == conn.fd)
+                    continue;
+                }
+                auto& conn = conns[i - 1];
+                char buf[65536];
+                auto const n = ::recv(conn.fd, buf, sizeof(buf), 0);
+                if (n <= 0)
+                {
+                    drop.push_back(conn.fd);
+                    continue;
+                }
+                conn.lastData = now;
+                if (conn.closeAfter)
+                {
+                    continue; // answered; more input is not read as a new request
+                }
+                if (conn.body)
+                {
+                    // Only this thread changes `conns`: the disk write does not hold up broadcast().
+                    auto const body = conn.body;
+                    lock.unlock();
+                    body->write(buf, std::min<std::size_t>(static_cast<std::size_t>(n), body->remaining));
+                    lock.lock();
+                    if (conn.body->remaining == 0)
                     {
-                        conn.out += text;
-                        conn.lastSent = now;
-                        if (std::find(upgraded.begin(), upgraded.end(), conn.fd) != upgraded.end())
+                        finishBody(conn);
+                    }
+                    continue;
+                }
+                conn.buffer.append(buf, buf + n);
+                if (conn.websocket)
+                {
+                    if (!conn.buffer.empty() && (static_cast<unsigned char>(conn.buffer[0]) & 0x0f) == 0x8)
+                    {
+                        drop.push_back(conn.fd);
+                    }
+                    conn.buffer.clear();
+                    continue;
+                }
+                auto const headerEnd = conn.buffer.find("\r\n\r\n");
+                if (std::min(headerEnd, conn.buffer.size()) > kMaxHead)
+                {
+                    conn.served = true;
+                    answer(conn, Job{conn.fd, {}, true, errorResponse(431, "the request's head is over 64 KB")});
+                    conn.buffer.clear();
+                    continue;
+                }
+                if (headerEnd == std::string::npos)
+                {
+                    continue;
+                }
+                std::string const head = conn.buffer.substr(0, headerEnd);
+                std::size_t bodyLen = 0;
+                bool badLength = false;
+                bool lengthSeen = false;
+                HttpRequest request;
+                std::istringstream lines(head);
+                std::string requestLine;
+                std::getline(lines, requestLine);
+                if (!requestLine.empty() && requestLine.back() == '\r')
+                {
+                    requestLine.pop_back();
+                }
+                std::istringstream rl(requestLine);
+                std::string target;
+                rl >> request.method >> target;
+                auto const q = target.find('?');
+                if (q == std::string::npos)
+                {
+                    request.path = target;
+                }
+                else
+                {
+                    request.path = target.substr(0, q);
+                    request.query = target.substr(q + 1);
+                }
+                std::string line;
+                while (std::getline(lines, line))
+                {
+                    if (!line.empty() && line.back() == '\r')
+                    {
+                        line.pop_back();
+                    }
+                    auto const colon = line.find(':');
+                    if (colon == std::string::npos)
+                    {
+                        continue;
+                    }
+                    auto key = lower(line.substr(0, colon));
+                    auto value = line.substr(colon + 1);
+                    while (!value.empty() && value.front() == ' ')
+                    {
+                        value.erase(value.begin());
+                    }
+                    request.headers[key] = value;
+                    if (key == "content-length")
+                    {
+                        // Digits only, and the same value when repeated (RFC 9110 §8.6).
+                        while (!value.empty() && (value.back() == ' ' || value.back() == '\t'))
                         {
-                            conn.websocket = true;
+                            value.pop_back();
+                        }
+                        bool const digits = !value.empty() && value.size() <= 15 &&
+                                            std::all_of(value.begin(), value.end(), [](char c) { return c >= '0' && c <= '9'; });
+                        auto const parsed = digits ? static_cast<std::size_t>(std::stoull(value)) : 0;
+                        badLength = badLength || !digits || (lengthSeen && parsed != bodyLen);
+                        bodyLen = parsed;
+                        lengthSeen = true;
+                    }
+                }
+                bool const bodyFile = bodyFiles.match && bodyFiles.match(request.method, request.path);
+                // A body-file request answered here: the answer, and the `failed` hook.
+                auto const refuse = [&](HttpResponse const& response, std::string const& reason) {
+                    if (bodyFile && bodyFiles.failed)
+                    {
+                        bodyFiles.failed(request, bodyLen, response.status, reason);
+                    }
+                    answer(conn, Job{conn.fd, {}, true, response});
+                    conn.buffer.clear();
+                };
+                if (badLength)
+                {
+                    refuse(errorResponse(400, "invalid Content-Length"), "invalid Content-Length");
+                    continue;
+                }
+                if (bodyFile && request.headers.count("transfer-encoding") != 0)
+                {
+                    static char const kChunked[] = "the upload needs a Content-Length (no chunked transfer)";
+                    refuse(errorResponse(411, kChunked), kChunked);
+                    continue;
+                }
+                std::optional<HttpResponse> refusal;
+                if (!conn.served) // the head has just arrived
+                {
+                    conn.served = true;
+                    conn.since = now;
+                    bool const probe = bodyLen == 0 && (request.path == "/livez" || request.path == "/readyz");
+                    if (!probe && servedCount() > kMaxServed)
+                    {
+                        refuse(errorResponse(503, "too many connections"), "too many connections");
+                        continue;
+                    }
+                    if (request.method != "GET" && request.method != "HEAD" && request.method != "OPTIONS" && !fromHere(request))
+                    {
+                        refusal = errorResponse(403, "origin not allowed");
+                    }
+                    else if (!bodyFile && bodyLen > kMaxBody)
+                    {
+                        refusal = errorResponse(413, "the body is over 16 MB");
+                    }
+                    else if (!bodyFile && bodyLen > kMaxHead)
+                    {
+                        std::size_t all = bodyLen;
+                        for (auto const& other : conns)
+                        {
+                            all += other.bodyLength;
+                        }
+                        if (all > kMaxBodies)
+                        {
+                            refusal = errorResponse(503, "too many large requests");
                         }
                         else
                         {
-                            conn.closeAfter = true;
+                            conn.bodyLength = bodyLen;
                         }
                     }
+                    if (refusal && bodyLen == 0)
+                    {
+                        refuse(*refusal, errorText(*refusal));
+                        continue;
+                    }
                 }
-                if (std::find(drop.begin(), drop.end(), conn.fd) != drop.end())
+                if (bodyLen > 0 && (bodyFile || refusal))
+                {
+                    // To a file in bodyFiles.directory as it arrives, not into memory (1.8.2).
+                    auto body = std::make_shared<BodyFile>();
+                    body->remaining = bodyLen;
+                    if (refusal)
+                    {
+                        body->refusal = refusal;
+                    }
+                    else if (bodyFiles.maxActive > 0 && activeBodies() >= bodyFiles.maxActive)
+                    {
+                        body->refusal = errorResponse(409, "an upload is already running; try again when it is stored");
+                    }
+                    else if (bodyFiles.admit)
+                    {
+                        body->refusal = bodyFiles.admit(request, bodyLen);
+                    }
+                    auto const expect = request.headers.find("expect");
+                    bool const continues = expect != request.headers.end() && lower(expect->second) == "100-continue";
+                    if (body->refusal && bodyFile && bodyFiles.failed)
+                    {
+                        bodyFiles.failed(request, bodyLen, body->refusal->status, errorText(*body->refusal));
+                    }
+                    if (continues && body->refusal)
+                    {
+                        // The client waits for 100 Continue: answer now, it does not send the body.
+                        answer(conn, Job{conn.fd, {}, true, *body->refusal});
+                        conn.buffer.clear();
+                        continue;
+                    }
+                    if (continues)
+                    {
+                        static char const kContinue[] = "HTTP/1.1 100 Continue\r\n\r\n";
+                        conn.out += kContinue; // sent at the end of this round, without waiting
+                    }
+                    if (!body->refusal)
+                    {
+                        std::string pattern = bodyFiles.directory + "/body-XXXXXX";
+                        body->fd = ::mkstemp(pattern.data());
+                        if (body->fd < 0)
+                        {
+                            body->error = std::string("the upload could not be written: ") + std::strerror(errno);
+                        }
+                        else
+                        {
+                            body->path = pattern;
+                            if (bodyFiles.started)
+                            {
+                                bodyFiles.started(request, bodyLen);
+                            }
+                        }
+                    }
+                    body->length = bodyLen;
+                    body->request = std::move(request);
+                    auto const have = std::min<std::size_t>(conn.buffer.size() - (headerEnd + 4), bodyLen);
+                    body->write(conn.buffer.data() + headerEnd + 4, have);
+                    conn.buffer.clear();
+                    conn.body = std::move(body);
+                    if (conn.body->remaining == 0)
+                    {
+                        finishBody(conn);
+                    }
+                    continue;
+                }
+                if (conn.buffer.size() < headerEnd + 4 + bodyLen)
                 {
                     continue;
                 }
-                // Send what the socket takes now; the rest waits for POLLOUT.
-                if (!flush(conn, now))
-                {
-                    drop.push_back(conn.fd);
-                }
-                else if (conn.out.empty() && conn.closeAfter)
-                {
-                    drop.push_back(conn.fd);
-                }
-                else if (!conn.out.empty() && now - conn.lastSent > kSendStall)
-                {
-                    logWarn("http_client_dropped", {{"peer", conn.peer}, {"reason", "took nothing for 30 s"}, {"queued_bytes", std::to_string(conn.out.size())}});
-                    drop.push_back(conn.fd);
-                }
+                request.body = conn.buffer.substr(headerEnd + 4, bodyLen);
+                conn.buffer = {};
+                conn.bodyLength = 0;
+                answer(conn, Job{conn.fd, std::move(request)});
             }
-            // A dropped body's file goes first, so a client that sees the connection close finds
-            // no file left behind.
-            for (auto& conn : conns)
+            for (auto const& conn : conns)
             {
-                if (std::find(drop.begin(), drop.end(), conn.fd) != drop.end())
+                if (conn.fd < 0 || std::find(drop.begin(), drop.end(), conn.fd) != drop.end())
                 {
-                    conn.body.reset();
+                    continue;
+                }
+                // A head or a body in memory that takes too long; without room, the oldest connection without a head.
+                if (!conn.body && !conn.websocket && !conn.closeAfter &&
+                    ((full && !conn.served) || now - conn.since > (conn.served ? kBodyTime : kHeadTime)))
+                {
+                    full = full && conn.served;
+                    drop.push_back(conn.fd);
+                    continue;
+                }
+                // A body that stopped arriving: the connection is closed and its file removed.
+                if (conn.body && bodyFiles.stallSeconds > 0 && now - conn.lastData > std::chrono::seconds(bodyFiles.stallSeconds))
+                {
+                    logWarn("upload_stalled", {{"path", conn.body->request.path}, {"remaining_bytes", std::to_string(conn.body->remaining)}});
+                    if (!conn.body->refusal && bodyFiles.failed)
+                    {
+                        bodyFiles.failed(conn.body->request, conn.body->length, 0, "the body stopped arriving");
+                    }
+                    drop.push_back(conn.fd);
                 }
             }
-            for (int fd : drop)
-            {
-                ::close(fd);
-            }
-            conns.erase(std::remove_if(conns.begin(), conns.end(),
-                            [&](Conn const& conn) {
-                                return std::find(drop.begin(), drop.end(), conn.fd) != drop.end() ||
-                                       std::find(handedOff.begin(), handedOff.end(), conn.fd) != handedOff.end();
-                            }),
-                conns.end());
         }
+        if (full) // no file handle, and nothing to close
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        std::vector<int> upgraded;
+        std::vector<std::pair<int, std::string>> replies; // queued on the connection below
+        for (auto const& job : jobs)
+        {
+            HttpResponse response = job.fixed ? job.response : handle(job.request);
+            if (response.websocket && !fromHere(job.request))
+            {
+                response = errorResponse(403, "origin not allowed");
+            }
+            if (response.websocket)
+            {
+                auto const keyIt = job.request.headers.find("sec-websocket-key");
+                auto const key = keyIt == job.request.headers.end() ? std::string{} : keyIt->second;
+                auto const digest = sha1(std::string(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+                auto const accept = base64Encode(digest.data(), digest.size());
+                std::string upgrade = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept +
+                                      "\r\n\r\n";
+                replies.emplace_back(job.fd, std::move(upgrade));
+                upgraded.push_back(job.fd);
+                continue;
+            }
+            if (!response.file.empty())
+            {
+                if (startFile(job.fd, response))
+                {
+                    std::lock_guard lock{connMu};
+                    std::find_if(conns.begin(), conns.end(), [&](Conn const& conn) { return conn.fd == job.fd; })->fd = -1; // the thread's now
+                    continue;
+                }
+                response = errorResponse(503, "no thread for the request");
+            }
+            replies.emplace_back(job.fd, responseText(response));
+        }
+        std::lock_guard lock{connMu};
+        auto const now = std::chrono::steady_clock::now();
+        for (auto& conn : conns)
+        {
+            for (auto& [fd, text] : replies)
+            {
+                if (fd == conn.fd)
+                {
+                    conn.out += text;
+                    conn.lastSent = now;
+                    if (std::find(upgraded.begin(), upgraded.end(), conn.fd) != upgraded.end())
+                    {
+                        conn.websocket = true;
+                    }
+                    else
+                    {
+                        conn.closeAfter = true;
+                    }
+                }
+            }
+            if (conn.fd < 0 || std::find(drop.begin(), drop.end(), conn.fd) != drop.end())
+            {
+                continue;
+            }
+            // Send what the socket takes now; the rest waits for POLLOUT.
+            if (!flush(conn, now))
+            {
+                drop.push_back(conn.fd);
+            }
+            else if (conn.out.empty() && conn.closeAfter)
+            {
+                drop.push_back(conn.fd);
+            }
+            else if (!conn.out.empty() && now - conn.lastSent > kSendStall)
+            {
+                logWarn("http_client_dropped", {{"peer", conn.peer}, {"reason", "took nothing for 30 s"}, {"queued_bytes", std::to_string(conn.out.size())}});
+                drop.push_back(conn.fd);
+            }
+        }
+        // A dropped body's file goes first, so a client that sees the connection close finds
+        // no file left behind.
+        for (auto& conn : conns)
+        {
+            if (std::find(drop.begin(), drop.end(), conn.fd) != drop.end())
+            {
+                conn.body.reset();
+            }
+        }
+        for (int fd : drop)
+        {
+            ::close(fd);
+        }
+        conns.erase(std::remove_if(conns.begin(), conns.end(),
+                        [&](Conn const& conn) {
+                            return conn.fd < 0 || std::find(drop.begin(), drop.end(), conn.fd) != drop.end();
+                        }),
+            conns.end());
     }
 };
 
@@ -765,7 +954,7 @@ void HttpServer::start(int port, HttpHandler handler, HttpBodyFiles bodyFiles)
     socklen_t len = sizeof(bound);
     ::getsockname(impl_->listenFd, reinterpret_cast<sockaddr*>(&bound), &len);
     impl_->boundPort = ntohs(bound.sin_port);
-    if (::listen(impl_->listenFd, 64) != 0)
+    if (::listen(impl_->listenFd, SOMAXCONN) != 0)
     {
         throw std::runtime_error("listen failed");
     }

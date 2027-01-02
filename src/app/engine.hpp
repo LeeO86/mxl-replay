@@ -261,8 +261,8 @@ public:
     [[nodiscard]] std::string readyDownload(std::string const& id, std::string& name) const;
     // Stops it, or removes its file. False when the id is unknown.
     bool removeDownload(std::string const& id);
-    // Where the files are made (in the storage directory; emptied at start).
-    [[nodiscard]] std::string downloadDirectory() const { return config_.storageDir + "/downloads"; }
+    // Where the files are made (a folder of its own in the storage directory).
+    [[nodiscard]] std::string downloadDirectory() const { return config_.storageDir + "/.mxl-replay-downloads"; }
 
     // Saved setups: the web page's own JSON documents by name (SPECIFICATION.md §8.3, 1.12.0).
     [[nodiscard]] std::vector<std::string> setups() const;

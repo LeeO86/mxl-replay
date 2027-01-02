@@ -21,6 +21,12 @@ struct HttpRequest
     std::string bodyPath;
 };
 
+// Whether a write or a WebSocket may come from this Origin: none (not a browser), or the host that
+// the browser asked for (Host, or X-Forwarded-Host behind a proxy). Upper and lower case are the
+// same, 80 and 443 count as no port, and the scheme is not compared: behind an HTTPS proxy this
+// server sees only HTTP. `null` and anything unreadable are refused.
+[[nodiscard]] bool originAllowed(std::string const& origin, std::string const& host, std::string const& forwardedHost);
+
 struct HttpResponse
 {
     int status = 200;
@@ -61,6 +67,10 @@ struct HttpBodyFiles
 [[nodiscard]] bool portFree(int port);
 [[nodiscard]] int httpGetStatus(std::string const& host, int port, std::string const& path, int timeoutMs);
 
+// The web port. Limits: a head of 64 KiB within 10 s (431, or closed); a body that is no upload of 16 MiB within
+// 60 s (413, or closed), and 64 MiB of them at once (503); 256 requests, WebSockets and file downloads at once
+// (503, but /livez and /readyz are always answered); 512 connections, then the oldest one without a request goes.
+// A write or a WebSocket with a foreign Origin gets 403.
 class HttpServer
 {
 public:

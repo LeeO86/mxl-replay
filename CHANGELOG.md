@@ -8,6 +8,9 @@ Versions follow [Semantic Versioning](https://semver.org).
 - **A live channel (EE) is two frames later: `REPLAY_LIVE_DELAY_FRAMES` is now 4 by default, not 2** (40 ms more at 50 frames/s). With 2, the picture was often not recorded yet when it was needed, so some frames and their sound came late: 4 to 6 % of the frames took longer than one frame time in a test at 1080p50, and less than 1 % with 4. Clips and slow motion do not change. Set 2 to get the old delay back.
 
 - **A jog can be heard.** Each step of a standing channel plays the sound at the new position, in both directions, to find an IN or OUT by ear. It is on the channel's output too. `REPLAY_JOG_AUDIO=false`, or the switch in Settings, makes it silent as before.
+- **Writes and WebSockets on `WEB_PORT` are accepted only from the replay's own page** or from a client that sends no `Origin` (curl, a controller, a probe); others get 403. **A reverse proxy must pass `Host` or `X-Forwarded-Host` as the browser sent it**, with a port other than 80 and 443, else the page cannot write. `NMOS_PORT` and `/widgets` do not change.
+- **`WEB_PORT` has limits:** 64 KB for a request's head, 16 MB for a body that is no upload, 256 requests and WebSockets at once; a connection that sends no request is closed after 10 s. `/livez` and `/readyz` are always answered.
+- **`MXL_CLEANUP_ON_EXIT=true` removes only MXL's files** from the output domain's directory. The directory stays when something else is in it (log `domain_directory_kept`).
 - **Downgrade:** with an audio layout of more or fewer than two channels, older versions cannot read the recordings. With the default layout nothing changes on the disk.
 
 ### Added
@@ -23,6 +26,9 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- The start removes only the replay's own leftovers from `REPLAY_STORAGE_DIR/incoming`, no other files or folders.
+- A source with a very short history is recorded (from 2 grains, 3 when it is interlaced); before, its frames were dropped. A source whose history is too short to read at all shows "unsupported", with the reason `history_too_short` in the log and in `record_unsupported_total`.
+- When the system has no free thread, an upload or a file download is answered with 503.
 - **An audio file with a cover picture is now an audio item.** An MP3, M4A or FLAC with a cover was stored as a clip that showed the cover, and could not be chosen in the Audio list. A file uploaded before must be uploaded again.
 
 ## 1.11.0 (2026-12-29)
