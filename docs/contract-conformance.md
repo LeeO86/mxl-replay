@@ -35,7 +35,7 @@ How mxl-replay meets the contract for MXL media functions. Status: met, gap, or 
 | MXL-14 | gap | SHOULD: there is no setting for a read delay. The readers are two frames behind, at most what the history of the source allows (`tests/integration/inputs.py`). `REPLAY_LIVE_DELAY_FRAMES` delays the live output. |
 | MXL-15 | met | Commit in `docker/Dockerfile` and `.github/workflows/ci.yaml`. |
 | MXL-16 | not applicable | A rule for the whole installation; the commit is in the label `io.dmf.mxl.revision` and in `mxl_replay_info`. |
-| MXL-17 | met | A change of the commit gets an entry of its own in `CHANGELOG.md`; there is none in 1.11.0. |
+| MXL-17 | met | A change of the commit gets an entry of its own in `CHANGELOG.md`; there is none in 1.12.0. |
 | MXL-18 | met | The replay never calls the MXL garbage collection; removal only with the own id and never with other domains inside (`tests/unit/test_replay.cpp`). |
 | TIM-1 | met | `src/mxl/io.cpp`; `tests/unit/test_replay.cpp` "tai index matches the MXL rounding vectors". |
 | TIM-2 | met | Playout is paced by TAI (specification §5.1). |
