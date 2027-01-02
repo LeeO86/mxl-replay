@@ -139,7 +139,7 @@ struct Demuxer
     }
 };
 
-// The audio of an upload as 48 kHz stereo float, read from its own demuxer, as far as asked for: the
+// One audio track of an upload as 48 kHz float (stereo, or its own channels), read from its own demuxer, as far as asked for: the
 // video and the audio can be interleaved in any way in the file, and only the samples not yet taken stay in memory.
 class AudioReader
 {
@@ -152,7 +152,8 @@ public:
         avcodec_free_context(&ctx_);
     }
 
-    bool open(UploadSource const& source, int stream)
+    // `native`: the track's own channels, not mixed to stereo.
+    bool open(UploadSource const& source, int stream, bool native = false)
     {
         if (!demux_.open(source) || stream >= static_cast<int>(demux_.fmt->nb_streams))
         {
@@ -171,8 +172,9 @@ public:
         {
             return false;
         }
-        AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
-        swr_alloc_set_opts2(&swr_, &stereo, AV_SAMPLE_FMT_FLT, 48000, &ctx_->ch_layout, ctx_->sample_fmt, ctx_->sample_rate, 0, nullptr);
+        AVChannelLayout const stereo = AV_CHANNEL_LAYOUT_STEREO;
+        channels_ = native ? static_cast<std::size_t>(std::max(1, ctx_->ch_layout.nb_channels)) : 2;
+        swr_alloc_set_opts2(&swr_, native ? &ctx_->ch_layout : &stereo, AV_SAMPLE_FMT_FLT, 48000, &ctx_->ch_layout, ctx_->sample_fmt, ctx_->sample_rate, 0, nullptr);
         if (swr_ == nullptr || swr_init(swr_) < 0)
         {
             return false;
@@ -182,13 +184,15 @@ public:
         return packet_ != nullptr && frame_ != nullptr;
     }
 
-    // Moves the next `samples` stereo samples (fewer at the end of the audio) to `out`.
+    [[nodiscard]] std::size_t channels() const { return channels_; }
+
+    // Moves the next `samples` samples of each channel (fewer at the end of the audio) to `out`.
     void take(std::size_t samples, std::vector<float>& out)
     {
-        while (buffered() < samples * 2 && more())
+        while (buffered() < samples * channels_ && more())
         {
         }
-        auto const n = std::min(samples * 2, buffered());
+        auto const n = std::min(samples * channels_, buffered());
         out.assign(fifo_.begin() + static_cast<std::ptrdiff_t>(head_), fifo_.begin() + static_cast<std::ptrdiff_t>(head_ + n));
         head_ += n;
         if (head_ > 65536 && head_ * 2 > fifo_.size())
@@ -207,10 +211,10 @@ private:
         // until the end of the file before 1.6.0).
         int const room = swr_get_out_samples(swr_, in != nullptr ? in->nb_samples : 0) + 1;
         auto const at = fifo_.size();
-        fifo_.resize(at + static_cast<std::size_t>(room) * 2);
+        fifo_.resize(at + static_cast<std::size_t>(room) * channels_);
         std::uint8_t* dest[1] = {reinterpret_cast<std::uint8_t*>(fifo_.data() + at)};
         int const got = swr_convert(swr_, dest, room, in != nullptr ? const_cast<std::uint8_t const**>(in->extended_data) : nullptr, in != nullptr ? in->nb_samples : 0);
-        fifo_.resize(at + static_cast<std::size_t>(std::max(got, 0)) * 2);
+        fifo_.resize(at + static_cast<std::size_t>(std::max(got, 0)) * channels_);
         if (in == nullptr && got <= 0)
         {
             drained_ = true;
@@ -254,6 +258,7 @@ private:
 
     Demuxer demux_;
     int stream_ = -1;
+    std::size_t channels_ = 2;
     AVCodecContext* ctx_ = nullptr;
     SwrContext* swr_ = nullptr;
     AVPacket* packet_ = nullptr;
@@ -288,7 +293,8 @@ bool startsWithJpeg(UploadSource const& source)
 }
 } // namespace
 
-UploadResult streamUpload(UploadSource const& source, VideoFormat const& house, UploadSink const& sink)
+UploadResult streamUpload(UploadSource const& source, VideoFormat const& house, UploadSink const& sink, int maxChannels,
+    std::function<void(int)> const& layout)
 {
     UploadResult out;
     std::size_t const size = source.path.empty() ? source.size : static_cast<std::size_t>(std::filesystem::exists(source.path) ? std::filesystem::file_size(source.path) : 0);
@@ -350,7 +356,28 @@ UploadResult streamUpload(UploadSource const& source, VideoFormat const& house, 
     }
     // The audio is read by a second demuxer of its own (the file is read twice): it is taken per house frame.
     AudioReader audioReader;
-    bool const hasAudio = audio >= 0 && audioReader.open(source, audio);
+    bool const native = maxChannels > 2 && video >= 0;
+    bool const hasAudio = !native && audio >= 0 && audioReader.open(source, audio);
+    // Every audio track of the file, each with a reader of its own, as one block of channels.
+    std::vector<std::unique_ptr<AudioReader>> tracks;
+    for (unsigned i = 0; native && i < fmt->nb_streams && out.audioChannels < maxChannels; ++i)
+    {
+        out.audioChannels = tracks.empty() ? 0 : out.audioChannels;
+        auto reader = std::make_unique<AudioReader>();
+        if (fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && reader->open(source, static_cast<int>(i), true))
+        {
+            out.audioChannels = std::min(maxChannels, out.audioChannels + static_cast<int>(reader->channels()));
+            tracks.push_back(std::move(reader));
+        }
+    }
+    if (tracks.empty())
+    {
+        out.audioChannels = 2;
+    }
+    if (layout && video >= 0)
+    {
+        layout(out.audioChannels);
+    }
     if (video < 0)
     {
         out.audioOnly = audio >= 0;
@@ -430,6 +457,7 @@ UploadResult streamUpload(UploadSource const& source, VideoFormat const& house, 
     std::uint32_t sources = 0;
     std::vector<std::uint32_t> order;
     std::vector<float> frameAudio;
+    std::vector<float> trackAudio;
     bool stopped = false;
     // House frames the converter decided, all showing the previous source frame.
     auto emit = [&] {
@@ -442,6 +470,26 @@ UploadResult streamUpload(UploadSource const& source, VideoFormat const& house, 
             if (hasAudio)
             {
                 audioReader.take(static_cast<std::size_t>(audioSamplesForFrame(out.frames, house.rateNum, house.rateDen, 48000)), frameAudio);
+            }
+            else if (!tracks.empty())
+            {
+                auto const count = static_cast<std::size_t>(audioSamplesForFrame(out.frames, house.rateNum, house.rateDen, 48000));
+                auto const all = static_cast<std::size_t>(out.audioChannels);
+                frameAudio.assign(count * all, 0.F); // a track that ends before the picture is silent
+                std::size_t first = 0;
+                for (auto const& track : tracks)
+                {
+                    track->take(count, trackAudio);
+                    auto const width = track->channels();
+                    for (std::size_t i = 0; i < trackAudio.size() / width; ++i)
+                    {
+                        for (std::size_t c = 0; c < width && first + c < all; ++c)
+                        {
+                            frameAudio[i * all + first + c] = trackAudio[i * width + c];
+                        }
+                    }
+                    first += width;
+                }
             }
             stopped = !sink.frame(out.frames, source, previous, frameAudio);
             out.frames += stopped ? 0 : 1;

@@ -56,8 +56,8 @@ float rampSample(std::int64_t k)
 
 // A NUT file with `frames` 16×8 rawvideo frames at 25p (frame i luma 16 + 4·i) and 48 kHz stereo
 // float PCM of the same length (left: the ramp, right: −ramp). `audioLast`: every video packet before the
-// first audio packet (the worst interleave), else in time order.
-void writeAv(std::filesystem::path const& path, int frames, bool audioLast)
+// first audio packet (the worst interleave), else in time order. `second`: another audio stream, mono, all 0.5.
+void writeAv(std::filesystem::path const& path, int frames, bool audioLast, bool second = false)
 {
     AVFormatContext* fmt = nullptr;
     REQUIRE(avformat_alloc_output_context2(&fmt, nullptr, "nut", path.c_str()) >= 0);
@@ -79,6 +79,14 @@ void writeAv(std::filesystem::path const& path, int frames, bool audioLast)
     as->codecpar->format = AV_SAMPLE_FMT_FLT;
     as->codecpar->bits_per_coded_sample = 32;
     as->codecpar->block_align = 8;
+    AVStream* mono = second ? avformat_new_stream(fmt, nullptr) : nullptr;
+    if (mono != nullptr)
+    {
+        mono->time_base = as->time_base;
+        avcodec_parameters_copy(mono->codecpar, as->codecpar);
+        mono->codecpar->ch_layout = AV_CHANNEL_LAYOUT_MONO;
+        mono->codecpar->block_align = 4;
+    }
     REQUIRE(avio_open(&fmt->pb, path.c_str(), AVIO_FLAG_WRITE) >= 0);
     REQUIRE(avformat_write_header(fmt, nullptr) >= 0);
     auto video = [&](int i) {
@@ -110,6 +118,18 @@ void writeAv(std::filesystem::path const& path, int frames, bool audioLast)
         packet->duration = av_rescale_q(1920, AVRational{1, 48000}, as->time_base);
         packet->flags |= AV_PKT_FLAG_KEY;
         REQUIRE(av_write_frame(fmt, packet) >= 0);
+        if (mono != nullptr)
+        {
+            auto const pts = packet->pts;
+            std::vector<float> const half(1920, 0.5F);
+            av_packet_unref(packet);
+            av_new_packet(packet, static_cast<int>(half.size() * sizeof(float)));
+            std::memcpy(packet->data, half.data(), half.size() * sizeof(float));
+            packet->stream_index = mono->index;
+            packet->pts = packet->dts = pts;
+            packet->flags |= AV_PKT_FLAG_KEY;
+            REQUIRE(av_write_frame(fmt, packet) >= 0);
+        }
         av_packet_free(&packet);
     };
     for (int i = 0; i < frames; ++i)
@@ -235,6 +255,34 @@ TEST_CASE("a streamed upload gives each house frame once, in order, with its cad
         CHECK(lumaOk);
         CHECK(contiguous);
         CHECK(sample == 96000);
+    }
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("an upload keeps the channels of all its audio streams when it is asked to")
+{
+    auto const dir = freshUploadDir("mxl-replay-upload-tracks");
+    for (bool const audioLast : {false, true})
+    {
+        writeAv(dir / "clip.nut", 25, audioLast, true);
+        int layout = 0;
+        bool right = true;
+        std::int64_t sample = 0;
+        UploadSink sink;
+        sink.frame = [&](std::uint64_t, std::uint32_t, Frame10 const&, std::vector<float> const& audio) {
+            CHECK(audio.size() == 960 * 3);
+            for (std::size_t i = 0; i + 2 < audio.size(); i += 3, ++sample)
+            {
+                right = right && std::abs(audio[i] - rampSample(sample)) < 1e-6F && std::abs(audio[i + 1] + rampSample(sample)) < 1e-6F && std::abs(audio[i + 2] - 0.5F) < 1e-6F;
+            }
+            return true;
+        };
+        auto const result = streamUpload(UploadSource{(dir / "clip.nut").string(), nullptr, 0}, parseVideoFormat("16x8p50"), sink, 16, [&](int channels) { layout = channels; });
+        CHECK(result.error.empty());
+        CHECK(result.audioChannels == 3);
+        CHECK(layout == 3);
+        CHECK(right);
+        CHECK(sample == 48000);
     }
     std::filesystem::remove_all(dir);
 }

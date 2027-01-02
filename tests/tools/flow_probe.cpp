@@ -18,7 +18,7 @@ int main(int argc, char** argv)
     if (argc < 3)
     {
         std::cerr << "usage: mxl-replay-flow-probe DIR FLOW [COUNT] [X,Y ...]\n"
-                     "video: COUNT lines \"index valid luma ...\", one luma per point; audio: the peak\n";
+                     "video: COUNT lines \"index valid luma ...\", one luma per point; audio: the peak of the first channel, or of every channel when COUNT is \"all\"\n";
         return 2;
     }
     auto* instance = mxlCreateInstance(argv[1], nullptr);
@@ -37,16 +37,21 @@ int main(int argc, char** argv)
             std::cerr << "no samples\n";
             return 1;
         }
-        float peak = 0;
-        for (auto const& fragment : slices.base.fragments)
+        bool const all = argc > 3 && std::string(argv[3]) == "all";
+        for (std::size_t channel = 0; channel < (all ? slices.count : 1); ++channel)
         {
-            auto const* samples = static_cast<float const*>(fragment.pointer);
-            for (std::size_t i = 0; i < fragment.size / sizeof(float); ++i)
+            float peak = 0;
+            for (auto const& fragment : slices.base.fragments)
             {
-                peak = std::max(peak, std::fabs(samples[i]));
+                auto const* samples = reinterpret_cast<float const*>(static_cast<std::uint8_t const*>(fragment.pointer) + channel * slices.stride);
+                for (std::size_t i = 0; i < fragment.size / sizeof(float); ++i)
+                {
+                    peak = std::max(peak, std::fabs(samples[i]));
+                }
             }
+            std::cout << (channel > 0 ? " " : "") << peak;
         }
-        std::cout << peak << "\n";
+        std::cout << "\n";
         return 0;
     }
     int const count = argc > 3 ? std::stoi(argv[3]) : 1;

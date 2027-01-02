@@ -130,6 +130,9 @@ jobs:
       - name: Integration (camera inputs)
         run: python3 tests/integration/inputs.py build/mxl-replay build/mxl-replay-flow-writer build/mxl-replay-flow-probe
 
+      - name: Integration (audio tracks)
+        run: python3 tests/integration/audio_tracks.py build/mxl-replay build/mxl-replay-flow-writer build/mxl-replay-flow-probe
+
       - name: Integration (slow clients)
         run: |
           chmod +x tests/integration/slow_client.sh

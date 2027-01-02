@@ -1,5 +1,7 @@
 #pragma once
 
+#include "media/tracks.hpp"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -43,6 +45,9 @@ struct ClipRef
     EndAction end = EndAction::Freeze;
     std::string groupId;
     bool library = false;
+    // An upload's audio (1.12.0): the channels of its file, and which of them plays on each bus channel.
+    int audioChannels = 2;
+    AudioMap audioMap;
 };
 
 // The transition into a playlist entry from the one before (SPECIFICATION.md §7, 1.6.0).

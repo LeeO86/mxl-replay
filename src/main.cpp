@@ -134,6 +134,7 @@ int main(int argc, char** argv)
         // The mosaic and its encoder outlive the reader and playout threads that draw into it.
         std::unique_ptr<replay::PreviewMosaic> mosaic;
         std::unique_ptr<replay::PreviewPublisher> publisher;
+        std::unique_ptr<replay::AudioMonitor> monitor;
         if (preview.webrtc)
         {
             auto const& cfg = engine.config();
@@ -141,12 +142,21 @@ int main(int argc, char** argv)
             publisher = std::make_unique<replay::PreviewPublisher>(*mosaic, preview.publishUrl, cfg.format.rateNum, cfg.format.rateDen * replay::mosaicStep(cfg));
             engine.setPreviewMosaic(mosaic.get());
             publisher->start([&engine](double seconds) { engine.metrics().observe("preview_encode_seconds", {}, seconds); });
+            std::vector<std::string> urls;
+            for (auto const& path : preview.monitorPaths)
+            {
+                urls.push_back(preview.publishBase + "/" + path);
+            }
+            monitor = std::make_unique<replay::AudioMonitor>(cfg.audioTracks, urls, preview.monitorPaths);
+            engine.setAudioMonitor(monitor.get());
+            monitor->start();
             replay::logInfo("preview", {{"mode", "webrtc"}, {"publish", preview.ownMediamtx ? "own" : "shared"}, {"url", preview.publishUrl},
                                            {"canvas", std::to_string(mosaic->layout().width) + "x" + std::to_string(mosaic->layout().height)},
                                            {"composed_on", mosaic->onDevice() ? "gpu" : "cpu"}});
         }
-        engine.setPreviewStatus([&publisher, &mediamtx] {
+        engine.setPreviewStatus([&publisher, &monitor, &mediamtx] {
             auto status = publisher ? publisher->status() : replay::PreviewStatus{};
+            status.monitors = monitor ? monitor->status() : std::vector<replay::MonitorStatus>{};
             status.mediamtxRunning = mediamtx.running();
             status.mediamtxRestarts = mediamtx.restarts();
             return status;
@@ -312,6 +322,7 @@ int main(int argc, char** argv)
         if (publisher)
         {
             publisher->stop();
+            monitor->stop();
         }
         mediamtx.stop();
         if (gSignal.load() == SIGTERM)

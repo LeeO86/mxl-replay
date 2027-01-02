@@ -1,7 +1,10 @@
 #pragma once
 
-#include <array>
+#include "media/tracks.hpp"
+
+#include <compare>
 #include <string>
+#include <vector>
 
 namespace replay
 {
@@ -12,9 +15,23 @@ enum class SenderKind
     Audio,
     Data
 };
-constexpr std::array<SenderKind, 3> kSenderKinds{SenderKind::Video, SenderKind::Audio, SenderKind::Data};
-// "video", "audio", "data"
-[[nodiscard]] char const* senderKindName(SenderKind kind);
+// One sender of a channel: an audio sender has the number of its track (Config::audioTracks).
+struct SenderKey
+{
+    SenderKind kind = SenderKind::Video;
+    int track = 0;
+    SenderKey() = default;
+    SenderKey(SenderKind senderKind, int senderTrack = 0)
+        : kind(senderKind)
+        , track(senderTrack)
+    {
+    }
+    auto operator<=>(SenderKey const&) const = default;
+};
+// Video, the audio tracks, data.
+[[nodiscard]] std::vector<SenderKey> senderKeys(std::vector<AudioTrack> const& tracks);
+// "video", "audio" (the track with the key "audio"), "audio-<key>", "data"
+[[nodiscard]] std::string senderName(SenderKey sender, std::vector<AudioTrack> const& tracks);
 
 struct NmosIds
 {
@@ -23,14 +40,14 @@ struct NmosIds
     std::string device;
     std::string domain;
     [[nodiscard]] std::string videoReceiver(int camera, int phase) const;
-    [[nodiscard]] std::string audioReceiver(int camera) const;
+    [[nodiscard]] std::string audioReceiver(int camera, AudioTrack const& track) const;
     [[nodiscard]] std::string videoSource(int channel) const;
     [[nodiscard]] std::string videoSender(int channel) const;
     [[nodiscard]] std::string videoFlow(int channel, std::string const& formatToken) const;
-    [[nodiscard]] std::string sender(int channel, SenderKind kind) const;
-    [[nodiscard]] std::string audioSource(int channel) const;
-    [[nodiscard]] std::string audioSender(int channel) const;
-    [[nodiscard]] std::string audioFlow(int channel) const;
+    [[nodiscard]] std::string sender(int channel, SenderKey sender, std::vector<AudioTrack> const& tracks) const;
+    [[nodiscard]] std::string audioSource(int channel, AudioTrack const& track) const;
+    [[nodiscard]] std::string audioSender(int channel, AudioTrack const& track) const;
+    [[nodiscard]] std::string audioFlow(int channel, AudioTrack const& track) const;
     [[nodiscard]] std::string dataSource(int channel) const;
     [[nodiscard]] std::string dataSender(int channel) const;
     [[nodiscard]] std::string dataFlow(int channel, std::string const& formatToken) const;

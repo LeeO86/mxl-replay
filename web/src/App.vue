@@ -10,6 +10,7 @@ import NmosTab from "./components/NmosTab.vue";
 import SettingsTab from "./components/SettingsTab.vue";
 import { fmtBytes } from "./api.js";
 import { actionFor, comboOf } from "./keys.js";
+import { nextTrack, toggleListen, toggleSource } from "./listen.js";
 import { onHidAction, restoreHid, SHUTTLE_SPEEDS } from "./hid.js";
 import {
   active,
@@ -113,6 +114,12 @@ function dispatch(action, value) {
       return nudgeSpeed(5);
     case "speedDown":
       return nudgeSpeed(-5);
+    case "listen":
+      return toggleListen();
+    case "listenTrack":
+      return nextTrack();
+    case "listenSource":
+      return toggleSource();
     case "jog":
       return scrubFrames(value);
     case "shuttle": {

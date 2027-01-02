@@ -6,10 +6,12 @@ import ChannelPicker from "./ChannelPicker.vue";
 import CreateClipDialog from "./CreateClipDialog.vue";
 import LivePicture from "./LivePicture.vue";
 import LsmClips from "./LsmClips.vue";
+import Meters from "./Meters.vue";
 import Segmented from "./Segmented.vue";
 import Timeline from "./Timeline.vue";
 import { fmtNs, fmtSpeed, SPEED_PRESETS } from "../api.js";
 import { keyLabel, keymap } from "../keys.js";
+import { canListen, listen, listenLabel, toggleListen } from "../listen.js";
 import {
   active,
   cameraColour,
@@ -104,6 +106,12 @@ const recordText = (cam) => (!cam.record ? "OFF" : cam.recording ? "REC" : "NO S
   <div class="toolbar">
     <ChannelPicker />
     <span class="spacer"></span>
+    <div v-if="active" class="listen">
+      <button class="btn small secondary" :aria-pressed="listen.on" :disabled="!canListen()" :title="canListen() ? `Listen in this browser (${keyLabel(keymap.listen)}); a click on a meter chooses what` : 'Needs REPLAY_PREVIEW_MODE=webrtc'" @click="toggleListen">
+        Listen{{ listen.on ? `: ${listenLabel()}${listen.connected ? "" : " …"}` : "" }}
+      </button>
+      <input v-model.number="listen.volume" type="range" min="0" max="1" step="0.01" :disabled="!canListen()" aria-label="Listening volume" title="Listening volume" />
+    </div>
     <span v-if="active" class="muted small">Interpolation {{ state.status?.gpu ? `${state.status.flow} · ${state.status.preset}` : "off (no GPU)" }}</span>
   </div>
 
@@ -117,6 +125,7 @@ const recordText = (cam) => (!cam.record ? "OFF" : cam.recording ? "REC" : "NO S
           </span>
           <span class="ov tr num">{{ fmtSpeed(active.speed) }}</span>
         </LivePicture>
+        <Meters :levels="active.levels" :name="active.label" />
       </div>
       <div class="infostrip">
         <span :title="active.tc_mode === 'source' ? 'source timecode: when the frame was recorded' : 'output timecode: time of day'">
@@ -131,11 +140,9 @@ const recordText = (cam) => (!cam.record ? "OFF" : cam.recording ? "REC" : "NO S
         <span v-if="playingClip"><span class="k">Clip</span><span class="v">{{ playingClip.name }}</span></span>
       </div>
       <div class="cams" role="group" aria-label="Camera">
+        <div v-for="cam in cameras" :key="cam.index" class="cam" :class="{ active: active.camera === cam.index }">
         <button
-          v-for="cam in cameras"
-          :key="cam.index"
-          class="cam"
-          :class="{ active: active.camera === cam.index }"
+          class="cam-pick"
           :aria-pressed="active.camera === cam.index"
           :title="`Switch ${active.label} to ${cam.label} (key ${cam.index})`"
           @click="setAngle(cam.index)"
@@ -149,6 +156,8 @@ const recordText = (cam) => (!cam.record ? "OFF" : cam.recording ? "REC" : "NO S
             <span class="pill" :class="recordKind(cam)">{{ recordText(cam) }}</span>
           </span>
         </button>
+        <Meters :levels="cam.levels" :camera="cam.index" :name="cam.label" />
+        </div>
       </div>
     </div>
 
@@ -202,6 +211,7 @@ const recordText = (cam) => (!cam.record ? "OFF" : cam.recording ? "REC" : "NO S
         Keys: <kbd>{{ keyLabel(keymap.markIn) }}</kbd> IN · <kbd>{{ keyLabel(keymap.markOut) }}</kbd> OUT · <kbd>{{ keyLabel(keymap.playPause) }}</kbd> play/pause ·
         <kbd>{{ keyLabel(keymap.frameBack) }}</kbd> <kbd>{{ keyLabel(keymap.frameForward) }}</kbd> frame · <kbd>{{ keyLabel(keymap.secondBack) }}</kbd>
         <kbd>{{ keyLabel(keymap.secondForward) }}</kbd> second · <kbd>{{ keyLabel(keymap.speedUp) }}</kbd> <kbd>{{ keyLabel(keymap.speedDown) }}</kbd> speed ·
+        <kbd>{{ keyLabel(keymap.listen) }}</kbd> listen · <kbd>{{ keyLabel(keymap.listenTrack) }}</kbd> track · <kbd>{{ keyLabel(keymap.listenSource) }}</kbd> output/camera ·
         <kbd>1</kbd>–<kbd>9</kbd> camera · <kbd>{{ keyLabel(keymap.live) }}</kbd> live · <kbd>{{ keyLabel(keymap.createClip) }}</kbd> clip.
         Mouse wheel on the monitor or the timeline: ±1 frame (Shift ±1 s); on the speed panel: ±5 %.
       </div>

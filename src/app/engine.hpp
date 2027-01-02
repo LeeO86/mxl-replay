@@ -181,6 +181,8 @@ public:
     void setLock(int channel, bool enabled);
     // CH<n>_PLAY_ON_TALLY, kept in the state directory's config.json. False with `error` when it cannot be written.
     bool setPlayOnTally(int channel, bool enabled, std::string& error);
+    // REPLAY_JOG_AUDIO, kept in the same file.
+    bool setJogAudio(bool enabled, std::string& error);
     // A TSL UMD 5.0 message (SPECIFICATION.md §8.8): the displays of TSL_SCREEN set the tally of the channels TSL_MAP
     // gives them. A rising red (LH or the text tally) on a channel with CH<n>_PLAY_ON_TALLY plays its Cued or Paused
     // shot, as POST /api/v1/control {"action":"play"} does. Counts the packet and its errors.
@@ -238,6 +240,7 @@ public:
     std::string exportClip(std::string const& id, std::string& error);
     bool consolidate(std::string const& id, std::string& error);
 
+    // An audio route's `phase` is the number of its track, from 1.
     void setRoute(int camera, int phase, bool video, Route route, bool persist = false);
     // The recorder's status of a route ("waiting", "running", ...): set only while the route is still the one it
     // read (active, same domain, flow and sender), so an IS-05 activation in between is never overwritten.
@@ -248,11 +251,11 @@ public:
     // IS-05 master_enable of a channel's sender. Off: its flow is not written and not on the disk (the MXL bridge
     // follows). Kept in the state directory's senders.json. `client` made the change (log). Nothing else than an
     // IS-05 activation switches a sender off; without NMOS every sender is on.
-    void setSender(int channel, SenderKind kind, bool enabled, std::string const& client);
+    void setSender(int channel, SenderKey sender, bool enabled, std::string const& client);
     // Writes senders.json when the last try failed. The sender thread calls it every second.
     void saveSenders();
     [[nodiscard]] bool sendersSaved() const;
-    [[nodiscard]] bool senderEnabled(int channel, SenderKind kind) const;
+    [[nodiscard]] bool senderEnabled(int channel, SenderKey sender) const;
     // Waits until a sender changed after change number `seen`, at most `most`; returns the last change number.
     std::uint64_t waitForSenders(std::uint64_t seen, std::chrono::milliseconds most);
 
@@ -282,6 +285,10 @@ public:
     // playout start; null (the default) draws nothing. `status` gives the publish state for the status
     // and the metrics.
     void setPreviewMosaic(PreviewMosaic* mosaic);
+    // Listening in the browser (1.12.0): gets every camera's and every channel's audio. Null: no monitor.
+    void setAudioMonitor(AudioMonitor* monitor);
+    // What channel `channel`'s monitor plays: camera 0 is the channel's output. False with `error` when there is none.
+    bool selectMonitor(int channel, int camera, std::string const& track, std::string& error);
     void setPreviewStatus(std::function<PreviewStatus()> status);
 
     // The write throughput measured at start.
@@ -312,8 +319,10 @@ private:
         std::vector<PhaseSlot> phases;
         std::uint64_t openHouse = 0;
         bool houseOpen = false;
-        std::vector<float> audio;
+        std::vector<float> audio; // the audio bus (Config::audioTracks) of the next frame stored
         int audioChannels = 2;
+        std::vector<float> levels; // the peaks of its bus channels
+        std::uint64_t levelsNs = 0;
         std::uint64_t recorded = 0;
         std::uint64_t dropped = 0;
         std::uint64_t phaseMissing = 0;
@@ -352,6 +361,11 @@ private:
         int playlistIndex = -1;
         // The audio fade: 0 audible, 2 silent; each grain moves one step (render).
         int fadeFramesLeft = 0;
+        // A jog or scrub moved the standing channel: the next grain plays the sound there (1.12.0).
+        bool jog = false;
+        // The clip's audio map (uploads; empty: the file's channels in order), and the peaks of the last grains.
+        AudioMap audioMap;
+        std::vector<float> levels;
         // The house time of the audio the last grain read (0: none yet).
         std::uint64_t audioNs = 0;
         Frame10 last;
@@ -394,6 +408,7 @@ private:
             bool ownAudio = true;
             AudioMode audio = AudioMode::Mute;
             std::uint64_t audioNs = 0; // the house time of the outgoing audio read last
+            AudioMap audioMap;
         } mix;
         // The playlist the channel's state was read for (playlistId and the catalog version), and what it gave.
         std::string planKey;
@@ -474,7 +489,8 @@ private:
     void maybeStartTransition(int channel);
     // The aux track mixed into one grain's `pcm` (lock held, released for the reads).
     void mixAux(int channel, std::unique_lock<std::recursive_mutex>& lock, std::vector<float>& pcm, bool still, bool ownAudible, std::uint64_t outputTaiNs);
-    // `count` stereo sample frames of an aux source from `position` (zeros past its end); its length in sample frames.
+    // `count` sample frames (the audio bus) of an aux source from `position` (zeros past its end); its length in sample
+    // frames. An audio item is stereo: it plays on the stereo place of the tracks.
     std::vector<float> readAuxSamples(std::string const& source, ClipRef const& clip, std::int64_t position, std::int64_t count) const;
     [[nodiscard]] std::int64_t auxLength(std::string const& source) const;
     [[nodiscard]] std::string audioItemPath(std::string const& id) const;
@@ -554,7 +570,7 @@ private:
     // The senders that are off. Its own lock: the playout does not wait for its file.
     mutable std::mutex sendersMutex_;
     std::condition_variable sendersChanged_;
-    std::set<std::pair<int, SenderKind>> sendersOff_;
+    std::set<std::pair<int, SenderKey>> sendersOff_;
     std::uint64_t senderChanges_ = 0;
     bool sendersSaved_ = true;  // the file says what sendersOff_ says
     bool sendersFailed_ = false; // the last write failed (logged once)
@@ -573,6 +589,7 @@ private:
     std::uint64_t catalogVersion_ = 0;
     std::string libraryDir_;
     PreviewMosaic* mosaic_ = nullptr;
+    AudioMonitor* monitor_ = nullptr;
     std::uint64_t mosaicStep_ = 1;
     std::function<PreviewStatus()> previewStatus_;
     std::mutex readAheadMutex_;

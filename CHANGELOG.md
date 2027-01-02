@@ -7,8 +7,15 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 - **A live channel (EE) is two frames later: `REPLAY_LIVE_DELAY_FRAMES` is now 4 by default, not 2** (40 ms more at 50 frames/s). With 2, the picture was often not recorded yet when it was needed, so some frames and their sound came late: 4 to 6 % of the frames took longer than one frame time in a test at 1080p50, and less than 1 % with 4. Clips and slow motion do not change. Set 2 to get the old delay back.
 
+- **A jog can be heard.** Each step of a standing channel plays the sound at the new position, in both directions, to find an IN or OUT by ear. It is on the channel's output too. `REPLAY_JOG_AUDIO=false`, or the switch in Settings, makes it silent as before.
+- **Downgrade:** with an audio layout of more or fewer than two channels, older versions cannot read the recordings. With the default layout nothing changes on the disk.
+
 ### Added
 
+- **Audio tracks:** `REPLAY_AUDIO_TRACKS` sets one layout for every camera and every channel, for example 5.1.4, stereo and two mono tracks. Each track is an MXL flow with its own receiver and sender, up to 16 channels in all. A track that is not connected is silent. Without the setting there is one stereo track with the same ids as before.
+- **Uploads keep their audio channels** in such a layout, and "Edit clip" says which channel of the file plays on which track.
+- **Audio meters on the LSM page** for every camera and the output, grouped by track.
+- **Listening in the browser** with `REPLAY_PREVIEW_MODE=webrtc`: click on a meter or use M, T and Shift+T; the volume counts for this browser. MediaMTX gets one more stream per channel, `<prefix>/monitor-<n>`.
 - **The LSM page has a clip list** below the speed: a playlist in short form and the recorded clips, newest first. Drag to reorder the playlist or to add a clip to it. A click on a clip cues it, the next plays it, the next pauses it. Speeds, end actions and transitions stay on the Playlists page.
 
 ### Fixed

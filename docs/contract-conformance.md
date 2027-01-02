@@ -49,7 +49,7 @@ How mxl-replay meets the contract for MXL media functions. Status: met, gap, or 
 | NMOS-5 | met | `tests/unit/test_replay.cpp` "nmos ids are deterministic uuid v5". |
 | NMOS-6 | met | `NMOS_LABEL`. |
 | NMOS-7 | met | On node and device, `tests/integration/nmos_state.py`. |
-| NMOS-8 | met | `<channel>:Video`, `Audio`, `Data`, `<camera>:Video Phase k` (specification §9). |
+| NMOS-8 | met | `<channel>:Video`, `Audio` (or the label of each audio track), `Data`, `<camera>:Video Phase k` (specification §9). |
 | NMOS-9 | met | README "What an instance writes and needs". |
 | NMOS-10 | gap | SHOULD: labels come from `CAM<n>_LABEL` and `CH<n>_LABEL`; the same label given twice is not refused, only logged (`same_label`) and shown in the UI, and the group hint is then the same too. |
 | NMOS-11 | gap | A label changed by a config import reaches NMOS at the next start only. |

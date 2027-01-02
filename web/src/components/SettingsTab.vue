@@ -27,6 +27,11 @@ async function setIdlePlaylist(channel, playlist) {
   await channelPost("idle-playlist", { playlist }, channel);
   loadExport();
 }
+// REPLAY_JOG_AUDIO, kept in the state directory.
+async function setJogAudio(enable) {
+  if (await act(() => api.post("/api/v1/jog-audio", { enable }))) refreshStatus();
+  loadExport();
+}
 const tallyText = (c) => ["off", "red", "green", "amber"][c.tally] || "off";
 
 const exported = ref(null);
@@ -145,6 +150,12 @@ const ACTION_LABELS = { ...Object.fromEntries(ACTIONS.map((a) => [a.id, a.label]
           {{ Math.max(0, Math.round((state.status.tai_ns - c.tally_play_ns) / 1e9)) }} s ago</template>
       </p>
     </div>
+  </div>
+
+  <div v-if="state.status" class="panel">
+    <h3>Jog</h3>
+    <button class="btn secondary" :aria-pressed="state.status.jog_audio" @click="setJogAudio(!state.status.jog_audio)">Sound while jogging: {{ state.status.jog_audio ? "on" : "off" }}</button>
+    <p class="note">On: every step of a standing channel plays the sound at the new position, to find an IN or OUT by ear. It also goes to the channel's output.</p>
   </div>
 
   <div class="grid two">

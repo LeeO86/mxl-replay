@@ -16,6 +16,11 @@ onMounted(() => {
   timer = setInterval(load, 3000);
 });
 onUnmounted(() => clearInterval(timer));
+const essences = (s) => [
+  { name: "video", sender: s.video_sender, flow: s.video_flow, enabled: s.video_enabled },
+  ...s.audio.map((a) => ({ ...a, name: `audio · ${a.label}` })),
+  { name: "data", sender: s.data_sender, flow: s.data_flow, enabled: s.data_enabled },
+];
 const stateKind = (s) => ({ running: "ok", waiting: "warn", unsupported: "bad" })[s] || "neutral";
 </script>
 
@@ -56,7 +61,7 @@ const stateKind = (s) => ({ running: "ok", waiting: "warn", unsupported: "bad" }
         <tbody>
           <tr v-for="r in nmos.receivers" :key="r.id">
             <td>{{ r.label }}</td>
-            <td>{{ r.kind }}<span v-if="r.kind === 'video' && r.phase > 1"> phase {{ r.phase }}</span></td>
+            <td>{{ r.kind }}<span v-if="r.kind === 'audio'"> · {{ r.track_label }}</span><span v-if="r.kind === 'video' && r.phase > 1"> phase {{ r.phase }}</span></td>
             <td><code>{{ r.id }}</code></td>
             <td><Pill :text="r.active ? r.state : 'not connected'" :kind="r.active ? stateKind(r.state) : 'neutral'" /></td>
             <td><code v-if="r.sender_id">{{ r.sender_id }}</code><span v-else class="muted">–</span></td>
@@ -79,12 +84,12 @@ const stateKind = (s) => ({ running: "ok", waiting: "warn", unsupported: "bad" }
         </thead>
         <tbody>
           <template v-for="s in nmos.senders" :key="s.channel">
-            <tr v-for="kind in ['video', 'audio', 'data']" :key="`${s.channel}-${kind}`">
-              <td>{{ kind === "video" ? s.label : "" }}</td>
-              <td>{{ kind }}</td>
-              <td><code>{{ s[`${kind}_sender`] }}</code></td>
-              <td><Pill :text="s[`${kind}_enabled`] ? 'on' : 'off by NMOS'" :kind="s[`${kind}_enabled`] ? 'ok' : 'warn'" /></td>
-              <td><code>{{ s[`${kind}_flow`] }}</code></td>
+            <tr v-for="e in essences(s)" :key="e.sender">
+              <td>{{ e.name === "video" ? s.label : "" }}</td>
+              <td>{{ e.name }}</td>
+              <td><code>{{ e.sender }}</code></td>
+              <td><Pill :text="e.enabled ? 'on' : 'off by NMOS'" :kind="e.enabled ? 'ok' : 'warn'" /></td>
+              <td><code>{{ e.flow }}</code></td>
             </tr>
           </template>
         </tbody>

@@ -127,8 +127,8 @@ struct UploadSource
 struct UploadSink
 {
     // House frame `n` (0, 1, 2 …) shows `picture`. `source` numbers the source frames: a repeated frame keeps
-    // its number (encode it once). `audio`: the frame's 48 kHz stereo float samples (the house cadence; fewer
-    // or none past the end of the audio).
+    // its number (encode it once). `audio`: the frame's 48 kHz float samples (the house cadence; fewer or none
+    // past the end of the audio), interleaved: stereo, or the channels streamUpload was told to keep.
     std::function<bool(std::uint64_t n, std::uint32_t source, Frame10 const& picture, std::vector<float> const& audio)> frame;
     // A file without video (an audio item): its 48 kHz stereo float samples, in pieces of up to 1 s.
     std::function<bool(float const* samples, std::size_t count)> audio;
@@ -138,6 +138,7 @@ struct UploadResult
 {
     std::uint64_t frames = 0;       // house frames given to the sink
     std::uint64_t audioSamples = 0; // stereo samples of an audio item
+    int audioChannels = 2;          // of the samples given to the sink
     bool audioOnly = false;
     bool stopped = false; // a callback returned false
     std::string error;    // "scaled" for a still image of another size (not an error)
@@ -150,7 +151,11 @@ inline constexpr char const kUploadTooLarge[] = "too large: ";
 // JPEG, or any container FFmpeg can open, scaled to the house raster and converted to the house rate,
 // one house frame at a time (1.8.2): memory does not grow with the length of the file. The audio is read
 // by a second demuxer, so it does not matter how the file interleaves it with the video.
-[[nodiscard]] UploadResult streamUpload(UploadSource const& source, VideoFormat const& house, UploadSink const& sink);
+// `maxChannels`: 2 mixes the file's first audio track down to stereo. More keeps the channels of all its audio tracks as
+// they are, one track after the other, up to that many (1.12.0); `layout` gets their number before the first frame.
+// An audio item is always stereo.
+[[nodiscard]] UploadResult streamUpload(UploadSource const& source, VideoFormat const& house, UploadSink const& sink, int maxChannels = 2,
+    std::function<void(int)> const& layout = {});
 
 // streamUpload into memory: each source frame once, and the order of the house frames.
 [[nodiscard]] ConvertedMedia convertUpload(std::uint8_t const* data, std::size_t size, VideoFormat const& house);

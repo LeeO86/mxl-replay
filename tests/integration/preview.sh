@@ -82,27 +82,27 @@ wait_state() { # <state> <seconds>
   exit 1
 }
 
-# RTSP DESCRIBE: 200 with an H.264 track once the path has a publisher.
-describe() { # <port> <path>
-  python3 - "$1" "$2" <<'PY'
+# RTSP DESCRIBE: 200 with an H.264 (or Opus) track once the path has a publisher.
+describe() { # <port> <path> [codec]
+  python3 - "$1" "$2" "${3:-H264}" <<'PY'
 import socket, sys
-port, path = int(sys.argv[1]), sys.argv[2]
+port, path, codec = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 try:
     s = socket.create_connection(("127.0.0.1", port), timeout=2)
     s.sendall(f"DESCRIBE rtsp://127.0.0.1:{port}/{path} RTSP/1.0\r\nCSeq: 1\r\nAccept: application/sdp\r\n\r\n".encode())
     reply = s.recv(4096).decode(errors="replace")
 except OSError:
     sys.exit(1)
-sys.exit(0 if reply.startswith("RTSP/1.0 200") and "H264" in reply else 1)
+sys.exit(0 if reply.startswith("RTSP/1.0 200") and codec in reply else 1)
 PY
 }
 
-wait_describe() { # <port> <path> <seconds>
+wait_describe() { # <port> <path> <seconds> [codec]
   for _ in $(seq 1 $(($3 * 2))); do
-    if describe "$1" "$2"; then return 0; fi
+    if describe "$1" "$2" "${4:-H264}"; then return 0; fi
     sleep 0.5
   done
-  echo "rtsp://127.0.0.1:$1/$2 has no H.264 publisher" >&2
+  echo "rtsp://127.0.0.1:$1/$2 has no ${4:-H264} publisher" >&2
   exit 1
 }
 
@@ -135,6 +135,12 @@ echo "jpeg mode: ok"
 start_replay own REPLAY_PREVIEW_MODE=webrtc
 wait_state publishing 30
 wait_describe "$RTSP_PORT" mxl-replay/mosaic 10
+# One audio monitor per channel; what it plays is chosen over the API.
+wait_describe "$RTSP_PORT" mxl-replay/monitor-1 10 opus
+wait_describe "$RTSP_PORT" mxl-replay/monitor-2 10 opus
+curl -sf -X POST -d '{"camera":2,"track":"audio"}' "http://127.0.0.1:${WEB_PORT}/api/v1/channels/1/monitor" |
+  python3 -c 'import json,sys; c=json.load(sys.stdin)["channels"]; assert [x["monitor"]["camera"] for x in c] == [2, 0], c'
+[[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d '{"track":"none"}' "http://127.0.0.1:${WEB_PORT}/api/v1/channels/1/monitor")" == 400 ]] || { echo "own: unknown monitor track" >&2; exit 1; }
 [[ "$(statusz "(p['publish'], p['mediamtx']['running'], p['encoder'] in ('nvenc', 'x264'), p['streams'][0]['state'])")" == "('own', True, True, 'publishing')" ]] || {
   echo "own: statusz $(statusz p)" >&2
   exit 1
@@ -147,6 +153,7 @@ import json, sys
 m = json.loads(sys.argv[1])
 assert m["mode"] == "webrtc" and m["width"] == 1280 and m["height"] == 630 and m["fps"] == 25, m
 assert m["whep"] == f"http://{sys.argv[2]}:{sys.argv[3]}/mxl-replay/mosaic/whep", m
+assert m["monitors"][1] == {"channel": 2, "path": "mxl-replay/monitor-2", "whep": f"http://{sys.argv[2]}:{sys.argv[3]}/mxl-replay/monitor-2/whep"}, m
 assert [(t["id"], t["x"], t["y"], t["w"], t["h"]) for t in m["tiles"]] == [
     ("ch1", 0, 0, 640, 360), ("ch2", 640, 0, 640, 360), ("cam1", 0, 360, 480, 270), ("cam2", 480, 360, 480, 270)], m
 PY
@@ -211,6 +218,7 @@ wait_state error 15
 start_shared
 wait_state publishing 30
 wait_describe "$SHARED_RTSP_PORT" example/replay-1/mosaic 10
+wait_describe "$SHARED_RTSP_PORT" example/replay-1/monitor-1 15 opus
 stop_replay
 echo "shared mode: ok"
 echo "preview integration ok"

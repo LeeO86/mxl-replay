@@ -26,6 +26,7 @@ add_library(replay-core STATIC
     src/media/v210.cpp
     src/media/jpeg.cpp
     src/media/audio.cpp
+    src/media/tracks.cpp
     src/media/anc.cpp
     src/media/scale.cpp
     src/media/convert.cpp
@@ -50,6 +51,7 @@ add_library(replay-core STATIC
     src/ops/httpserver.cpp
     src/ops/api.cpp
     src/ops/preview.cpp
+    src/ops/monitor.cpp
     src/ops/publisher.cpp
     src/ops/child.cpp
     src/app/engine.cpp
@@ -89,6 +91,8 @@ if(REPLAY_BUILD_TESTS)
         tests/unit/test_readahead.cpp
         tests/unit/test_decodeahead.cpp
         tests/unit/test_blend.cpp
+        tests/unit/test_tracks.cpp
+        tests/unit/test_audio_engine.cpp
     )
     target_link_libraries(unit-tests PRIVATE replay-core)
     target_compile_options(unit-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)

@@ -215,15 +215,32 @@ button.btn.backlive { font-size: 1.25rem; padding: 0 2.2rem; min-height: 4.2rem;
 /* LSM */
 .lsm { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 430px; grid-template-rows: minmax(0, 1fr) auto; gap: .9rem; }
 .lsm-left { display: flex; flex-direction: column; gap: .6rem; min-height: 0; min-width: 0; }
-.monitor-wrap { flex: 1; min-height: 180px; container-type: size; display: flex; justify-content: center; }
-.monitor-wrap .picture { width: min(100cqw, 100cqh * 16 / 9); height: auto; align-self: center; }
+.monitor-wrap { flex: 1; min-height: 180px; container-type: size; display: flex; justify-content: center; gap: .6rem; }
+.monitor-wrap .picture { width: min(100cqw - 190px, 100cqh * 16 / 9); height: auto; align-self: center; }
+.monitor-wrap .meters { width: 180px; flex: none; }
+.listen { display: flex; align-items: center; gap: .5rem; }
+.listen input { width: 110px; padding: 0; }
+/* Audio meters: -60 to 0 dBFS, green to -18, yellow to -6, red above. */
+.meters { display: flex; gap: 4px; min-width: 0; }
+.meter { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 3px; background: none; border: 1px solid transparent; border-radius: 4px; color: var(--muted); cursor: pointer; }
+.meter:hover { background: var(--chip); }
+.meter.heard { border-color: var(--accent); color: var(--text); background: var(--chip); }
+.bars { flex: 1; width: 100%; min-height: 0; display: flex; gap: 1px; justify-content: center; }
+.bar { flex: 1 1 0; max-width: 12px; min-width: 1px; background: #05080b; border-radius: 1px; }
+.bar span { display: block; height: 100%; transition: clip-path .1s linear; background: linear-gradient(to top, #2f9e57 0 70%, #d9a52f 70% 90%, #e05a4e 90%); }
+.meter-name { font-size: .64rem; max-width: 100%; align-self: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.audio-map th { white-space: nowrap; }
+.audio-map select { width: auto; padding: .15rem .2rem; }
+.audio-map label { display: inline-flex; align-items: center; gap: .2rem; margin: 0 .5rem .2rem 0; }
 .infostrip { display: flex; flex-wrap: wrap; gap: .3rem 1.4rem; font-size: .85rem; align-items: baseline; }
 .infostrip .bigtc { font-family: ui-monospace, monospace; font-size: 1.7rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; }
 .infostrip .k { color: var(--muted); font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; margin-right: .35rem; }
 .infostrip .v { font-variant-numeric: tabular-nums; font-weight: 600; }
 .infostrip .v.mono { font-family: ui-monospace, monospace; }
 .cams { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 230px)); gap: .6rem; }
-.cam { padding: 0; background: var(--panel); color: var(--text); border: 2px solid var(--border); border-radius: 7px; cursor: pointer; overflow: hidden; text-align: left; }
+.cam { background: var(--panel); border: 2px solid var(--border); border-radius: 7px; overflow: hidden; }
+.cam-pick { display: block; width: 100%; padding: 0; background: none; color: var(--text); border: 0; cursor: pointer; text-align: left; }
+.cam .meters { height: 58px; padding: 0 .3rem .2rem; }
 .cam:hover { border-color: var(--muted); }
 .cam.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .cam .picture { border-radius: 0; }
