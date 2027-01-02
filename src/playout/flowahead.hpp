@@ -40,6 +40,7 @@ public:
         std::uint64_t taiA = 0;
         std::uint64_t taiB = 0;
         Clock::time_point due; // when the last grain that uses it is rendered
+        Clock::time_point needed{}; // when the first one is
     };
     // Computes a pair's flow on the worker thread.
     using Compute = std::function<AheadFlow(Pair const&)>;
@@ -54,6 +55,10 @@ public:
     void plan(std::vector<Pair> pairs);
     // The flow of `key` once it is computed, else empty.
     [[nodiscard]] AheadFlow find(std::string const& key);
+    // The same, but waits while `key` is planned or being computed: an export has time (1.12.0). Empty when it is not.
+    [[nodiscard]] AheadFlow wait(std::string const& key);
+    // A planned flow is still missing that a grain needs before `until`.
+    [[nodiscard]] bool missing(Clock::time_point until) const;
     // How long the last flow took: frames read and decoded, flow computed (seconds).
     [[nodiscard]] double flowSeconds() const;
 
@@ -69,6 +74,8 @@ private:
     std::size_t capacity_;
     mutable std::mutex mutex_;
     std::condition_variable wake_;
+    std::condition_variable done_; // a flow is computed
+    std::string computing_;
     std::vector<Pair> plan_;
     std::map<std::string, Entry> flows_;
     std::uint64_t uses_ = 0;

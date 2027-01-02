@@ -507,11 +507,23 @@ The flow step (1–5) is a module behind one interface:
   (no speeds, transitions or aux track; a deleted clip is left out). One video track, one mono track of 24-bit
   PCM at 48 kHz per channel of the audio tracks (§5.4; an upload's audio map applies). Start timecode: the
   recording time of the first frame.
+- Body `{"kind": "original" | "finished", "channel": n}`, default `original`, which is the above. `finished` is what
+  a channel plays: speeds, motion and audio modes, transitions, aux track. It is rendered by the channel's own code
+  (`Engine::render`) on a runtime without an output, with a clock that goes from grain to grain as fast as they are
+  made. It starts on the first IN and ends on the last OUT. Every entry goes on to the next: after one that holds,
+  loops or waits for Play, the next one is a cut. A grain waits for its optical flow (no fallback blend).
+- `finished` stops `channel` (400 without one; 409 with a red tally, or for channel 1 while another is locked to
+  it). Until the file is ready, failed or cancelled, its output has one picture made at start ("Exporting…"),
+  silence and the output timecode at the full rate; commands are answered with 409 (not `monitor`), a red tally does
+  not play it (log `tally_ignored`), and its status has `exporting`. Then it is as after Stop (§7, idle playlist).
+  Log: `export_channel_stopped`, `export_channel_free`.
+- The export's GPU work has the lowest priority, and its next optical flow starts only when no output misses one
+  for its next 100 ms (it waits at most 500 ms).
 - Codec: `REPLAY_DOWNLOAD_CODEC`, `avc-intra-100`, `xdcam-hd422` or `dnxhr-hq`. XDCAM HD422 has no 1080p50: two
   frames are woven into one, top field first. A codec that cannot hold the house format is answered with 400.
 - One at a time (409). The clips' ranges are protected until the file is made. It is encoded on the CPU with four
   threads at a lower priority than the playout. 507 when the disk has no room next to the camera buffers' growth.
-- Status: `download` with `codec`, `id`, `name`, `state` (empty, `running`, `ready`, `failed`), `progress`, `bytes`
+- Status: `download` with `codec`, `kind`, `channel` (0 for an original), `id`, `name`, `state` (empty, `running`, `ready`, `failed`), `progress`, `bytes`
   and `error`. Log: `download_started`, `download_ready`, `download_failed`.
 - `GET /api/v1/downloads/{id}` sends the file on a thread of its own; `DELETE` stops it or removes the file. The
   files are in `REPLAY_STORAGE_DIR/downloads` (emptied at start), at most one, for an hour.

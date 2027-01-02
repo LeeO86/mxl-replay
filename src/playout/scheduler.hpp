@@ -83,6 +83,7 @@ struct PairAhead
     std::int64_t frameA = 0;
     std::int64_t frameB = 0;
     int last = 0;
+    int first = 0;
 };
 
 // The pairs the next `grains` output grains interpolate, in the order they are first needed (SPECIFICATION.md

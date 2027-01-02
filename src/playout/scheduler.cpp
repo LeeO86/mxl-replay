@@ -162,7 +162,7 @@ std::vector<PairAhead> pairsAhead(Scheduler scheduler, double hfrFactor, double 
         auto const known = std::find_if(pairs.begin(), pairs.end(), [&](PairAhead const& pair) { return pair.frameA == pick.frameA && pair.frameB == pick.frameB; });
         if (known == pairs.end())
         {
-            pairs.push_back({pick.frameA, pick.frameB, last});
+            pairs.push_back({pick.frameA, pick.frameB, last, grain});
         }
         else
         {

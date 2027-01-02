@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import DownloadDialog from "./components/DownloadDialog.vue";
 import Pill from "./components/Pill.vue";
 import ShotboxTab from "./components/ShotboxTab.vue";
 import LsmTab from "./components/LsmTab.vue";
@@ -66,6 +67,7 @@ const sendersOff = computed(() =>
   channels.value.flatMap((c) => Object.entries(c.senders || {}).filter(([, on]) => !on).map(([kind]) => `${c.label} ${kind}`)),
 );
 // Controllers connect by label: two channels or two cameras with one label cannot be told apart.
+const exportingOn = computed(() => channels.value.find((c) => c.exporting)?.label);
 const sameLabels = computed(() => {
   const twice = (items) => items.map((i) => i.label).filter((label, i, all) => all.indexOf(label) !== i);
   return [...new Set([...twice(cameras.value), ...twice(channels.value)])];
@@ -204,7 +206,7 @@ onUnmounted(() => {
     </div>
     <div v-if="state.restartRequired" class="banner warn">Settings imported: restart the replay to apply ports, format, counts, seed or domain.</div>
     <div v-if="download?.state" class="banner" :class="download.state === 'failed' ? 'bad' : 'info'">
-      <template v-if="download.state === 'running'">Making {{ download.name }}.mxf… {{ Math.floor(download.progress * 100) }} %</template>
+      <template v-if="download.state === 'running'">Making {{ download.name }}.mxf… {{ Math.floor(download.progress * 100) }} %<template v-if="exportingOn"> · {{ exportingOn }} is stopped</template></template>
       <template v-else-if="download.state === 'ready'">{{ download.name }}.mxf is ready ({{ fmtBytes(download.bytes) }}), kept for an hour.</template>
       <template v-else>{{ download.name }}.mxf could not be made: {{ download.error }}</template>
       <span class="spacer"></span>
@@ -224,5 +226,6 @@ onUnmounted(() => {
     <main :class="{ fill: tab.fill }">
       <component :is="tab.component" ref="page" />
     </main>
+    <DownloadDialog />
   </div>
 </template>

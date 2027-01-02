@@ -71,6 +71,17 @@ constexpr int kLibraryCamera = 0;
 // Audio-only library items (1.6.0) have ids "audio-N"; their PCM is <library>/audio/<id>.f32.
 constexpr char const* kAudioItemPrefix = "audio-";
 
+// The channel number of a finished clip's export (download.cpp): it plays like a channel, but has no output.
+constexpr int kExportChannel = 0;
+
+// What a download holds (1.12.0): the recordings at 100 % with cuts, or what a channel would play (speeds, slow
+// motion, transitions, aux track).
+enum class DownloadKind
+{
+    Original,
+    Finished
+};
+
 // Clips and playlist entries play forward at 1 %–200 %: at 0 % or backwards they never reach OUT.
 constexpr double kMinClipSpeed = 0.01;
 constexpr double kMaxClipSpeed = 2.0;
@@ -240,8 +251,12 @@ public:
     void stopUploads() { uploadsStopped_.store(true); }
     std::string exportClip(std::string const& id, std::string& error);
     // A clip's or a playlist's recording as an MXF file for the browser (SPECIFICATION.md §7.1, 1.12.0), made in the
-    // background, one at a time. The download's id; empty with an HTTP `status` and `error`.
-    std::string startDownload(bool playlist, std::string const& id, int& status, std::string& error);
+    // background, one at a time. The download's id; empty with an HTTP `status` and `error`. `Finished` stops
+    // `channel` while it is made: its output shows the card "Exporting…", and its idle playlist or its last
+    // picture afterwards (as after Stop).
+    std::string startDownload(bool playlist, std::string const& id, DownloadKind kind, int channel, int& status, std::string& error);
+    // The channel is stopped for an export.
+    [[nodiscard]] bool exporting(int channel) const;
     // The path of a finished download and the `name` of what it holds; empty when there is none.
     [[nodiscard]] std::string readyDownload(std::string const& id, std::string& name) const;
     // Stops it, or removes its file. False when the id is unknown.
@@ -362,6 +377,7 @@ private:
         std::array<std::vector<std::uint8_t>, DecodeAhead::kSlots> v210;
         // The JPEG the worker read last (the worker only): a repeat of it is not decoded.
         std::vector<std::uint8_t> lastJpeg;
+        bool background = false; // an export's: its GPU work is below the outputs'
     };
     struct ChannelRuntime
     {
@@ -409,6 +425,8 @@ private:
         std::uint64_t tallyPlayNs = 0;
         // The channel plays its idle playlist (looped, every entry plays on).
         bool idle = false;
+        // An export uses the channel: its output shows the card, and no command reaches it.
+        bool exporting = false;
         // The current entry's own audio plays (a playlist entry's `own_audio`; true otherwise).
         bool ownAudio = true;
         // A transition into the current entry (SPECIFICATION.md §7, 1.6.0): the outgoing entry's side.
@@ -458,6 +476,27 @@ private:
             double speed = 1; // the speed it plays at
         } nextStart;
     };
+    // A finished clip being exported: a channel of its own that render() plays as fast as it can. `list` and `clips`
+    // are the playlist as it was at the start. Made, rendered and ended by the download thread.
+    struct Export
+    {
+        ChannelRuntime runtime;
+        ChannelConfig config;
+        Catalog::Playlist list;
+        std::map<std::string, ClipRef> clips;
+    };
+    // `index`: its channel number, for its workers and metrics.
+    [[nodiscard]] ChannelRuntime makeRuntime(int index);
+    // Of a channel, or of the export (kExportChannel). Lock held.
+    [[nodiscard]] ChannelRuntime& runtimeOf(int channel);
+    [[nodiscard]] ChannelConfig& channelConfig(int channel);
+    // The playlist a runtime is on, and a clip of it (lock held).
+    [[nodiscard]] Catalog::Playlist playlistOf(ChannelRuntime const& runtime) const;
+    [[nodiscard]] ClipRef clipOf(ChannelRuntime const& runtime, std::string const& id) const;
+    // A grain of a channel that is stopped for an export: the card, silence and the output timecode (lock held).
+    RenderedFrame renderExportCard(int channel, std::unique_lock<std::recursive_mutex>& lock, std::uint64_t outputTaiNs, AudioReady const& audioReady);
+    // The timecode of `taiNs` and its ANC grains.
+    void setTimecode(RenderedFrame& rendered, std::uint64_t taiNs) const;
     // What finishClip does at OUT (planClipEnd; lock held).
     struct ClipEnd
     {
@@ -513,8 +552,8 @@ private:
     [[nodiscard]] std::string audioItemPath(std::string const& id) const;
     // Plays the channel's idle playlist from its first entry (lock held). False when it has none or no clip of it exists.
     bool startIdle(int channel);
-    // Posts the pairs the channel's next grains interpolate to its flow worker. Lock held.
-    void planFlows(int channel);
+    // Posts the pairs the channel's next grains interpolate to its flow worker, after `first` (may be null). Lock held.
+    void planFlows(int channel, FlowAhead::Pair const* first = nullptr);
     // Posts the stored frames the channel's next grains show, and the current grain (`current`) does not, to its
     // decode worker. Lock held.
     void planDecodes(int channel, SourcePick const& current, MotionMode motion);
@@ -545,8 +584,26 @@ private:
     void loadRoutes();
     // `created`: the files and the folder this export made (a failed one removes them).
     std::string exportClip(std::string const& id, std::string& error, std::vector<std::string>& created);
-    void runDownload(std::stop_token const& stop, std::string const& id, std::vector<ClipRef> const& clips, std::uint64_t frames);
-    void writeDownload(std::stop_token const& stop, std::string const& id, std::string const& path, std::vector<ClipRef> const& clips, std::uint64_t frames);
+    // What a download is made of. `clips`: the recordings it uses, protected until it is made; the first
+    // `list.entries.size()` are its pictures in order, the rest the aux track's clip.
+    struct DownloadJob
+    {
+        std::string id;
+        std::string name;
+        DownloadKind kind = DownloadKind::Original;
+        int channel = 0; // Finished: the channel that stops
+        Catalog::Playlist list;
+        std::vector<ClipRef> clips;
+        std::uint64_t frames = 0;
+    };
+    void runDownload(std::stop_token const& stop, DownloadJob const& job);
+    void writeOriginal(std::stop_token const& stop, DownloadJob const& job);
+    void writeFinished(std::stop_token const& stop, DownloadJob const& job);
+    // Stops `channel` for an export; empty, or why it cannot (409). endExport gives it back, as after Stop.
+    std::string beginExport(int channel);
+    void endExport(int channel);
+    void checkRecorded(ClipRef const& clip) const;
+    void downloadProgress(std::string const& id, double progress);
     [[nodiscard]] std::string downloadPath(std::string const& id) const;
     [[nodiscard]] std::string downloadJson() const;
     // Why `bytes` more do not fit next to what the camera buffers still grow into and a reserve; empty when they do.
@@ -572,6 +629,9 @@ private:
     std::unique_ptr<FrameRing> library_;
     // One black grain, made once (idle and black channels).
     std::vector<std::uint8_t> blackV210_;
+    // The picture of a channel that is stopped for an export, made once at start.
+    std::vector<std::uint8_t> exportCard_;
+    std::unique_ptr<Export> export_;
     // One upload at a time: each starts after the library's newest frame.
     std::mutex uploadMutex_;
     std::atomic<bool> uploadsStopped_{false};
@@ -637,6 +697,8 @@ private:
         std::string error;
         double progress = 0;
         std::uint64_t bytes = 0;
+        DownloadKind kind = DownloadKind::Original;
+        int channel = 0;
     };
     mutable std::mutex downloadMutex_;
     std::condition_variable_any downloadWake_;

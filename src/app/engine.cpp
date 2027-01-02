@@ -1,5 +1,7 @@
 #include "app/engine.hpp"
 
+#include "app/exportcard.hpp"
+
 #include "version.hpp"
 
 #include "flow/cuda_flow.hpp"
@@ -136,6 +138,16 @@ constexpr int kDecodeAheadGrains = 2;
 // for more than one, keep it ahead.
 constexpr int kDecodeAheadNext = 6;
 constexpr std::chrono::milliseconds kDecodeAheadWait{5};
+// An export's optical flow starts when no output misses one for its grains in this time, and waits for that at most
+// this long: on a GPU that the outputs fill alone it goes on slowly.
+constexpr std::chrono::milliseconds kExportFlowSlack{100};
+constexpr std::chrono::milliseconds kExportFlowWait{500};
+
+// A channel's value of the metrics' and the log's `channel`.
+std::string channelLabel(int channel)
+{
+    return channel == kExportChannel ? "export" : std::to_string(channel);
+}
 
 std::string jsonString(std::string const& text)
 {
@@ -304,7 +316,6 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     loadSenders();
     warnSameLabels();
     gpu_ = cudaFlowAvailable();
-    auto const period = framePeriodNs(config_.format.rateNum, config_.format.rateDen);
     if (config_.odirect)
     {
         logWarn("odirect_ignored", {{"reason", "the buffer writes buffered and drops finished segments from the page cache"}});
@@ -314,30 +325,12 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     black.fill(64, 512, 512);
     blackV210_.resize(v210Size(black.width, black.height));
     packV210(black, blackV210_.data(), 0);
+    exportCard_.resize(blackV210_.size());
+    packV210(exportCard(config_.format.width, config_.format.height), exportCard_.data(), 0);
     for (auto const& channel : config_.channelList)
     {
-        ChannelRuntime runtime;
-        runtime.scheduler.framePeriodNs = period;
-        runtime.scheduler.camera = 1;
-        runtime.scheduler.rampFrames = config_.rampFrames;
-        runtime.shot.playOnFirstClick = config_.playOnFirstClick;
-        runtime.last = black;
-        runtime.lastV210 = blackV210_;
-        // Its flows are computed ahead on a worker whose GPU stream is below the playout's and the recording's.
         int const index = static_cast<int>(channels_.size()) + 1;
-        runtime.ahead = std::make_unique<FlowAhead>([this, index](FlowAhead::Pair const& pair) { return computeFlow(pair, index); },
-            [] { gpuPrepareThread(GpuPriority::Flow); });
-        // Its next pictures are decoded ahead on a worker whose GPU stream has the playout's priority (set up at
-        // its first decode: a channel that never plays a stored picture has no GPU state for it).
-        runtime.pictures = std::make_shared<AheadPictures>();
-        if (cudaFlowAvailable())
-        {
-            runtime.pictures->gpu = gpuPicturesCreate(DecodeAhead::kSlots);
-        }
-        runtime.decodeAhead = std::make_unique<DecodeAhead>(
-            [this, pictures = runtime.pictures](AheadFrame const& frame, int slot, std::uint64_t& storedNs) {
-                return decodeAheadFrame(*pictures, frame, slot, storedNs);
-            });
+        auto runtime = makeRuntime(index);
         for (char const* result : {"hit", "late", "miss"})
         {
             metrics_.inc("decode_ahead_frames_total", {{"channel", std::to_string(index)}, {"result", result}}, 0);
@@ -381,6 +374,34 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     });
     logInfo("replay_ready", {{"storage", config_.storageDir}, {"state", config_.stateDir}, {"inputs", std::to_string(config_.inputs)},
         {"channels", std::to_string(config_.channels)}});
+}
+
+Engine::ChannelRuntime Engine::makeRuntime(int index)
+{
+    ChannelRuntime runtime;
+    runtime.scheduler.framePeriodNs = framePeriodNs(config_.format.rateNum, config_.format.rateDen);
+    runtime.scheduler.camera = 1;
+    runtime.scheduler.rampFrames = config_.rampFrames;
+    runtime.shot.playOnFirstClick = config_.playOnFirstClick;
+    runtime.last.allocate(config_.format.width, config_.format.height);
+    runtime.last.fill(64, 512, 512);
+    runtime.lastV210 = blackV210_;
+    // Its flows are computed ahead on a worker whose GPU stream is below the playout's and the recording's.
+    runtime.ahead = std::make_unique<FlowAhead>([this, index](FlowAhead::Pair const& pair) { return computeFlow(pair, index); },
+        [] { gpuPrepareThread(GpuPriority::Flow); });
+    // Its next pictures are decoded ahead on a worker whose GPU stream has the playout's priority (set up at
+    // its first decode: a channel that never plays a stored picture has no GPU state for it).
+    runtime.pictures = std::make_shared<AheadPictures>();
+    runtime.pictures->background = index == kExportChannel;
+    if (cudaFlowAvailable())
+    {
+        runtime.pictures->gpu = gpuPicturesCreate(DecodeAhead::kSlots);
+    }
+    runtime.decodeAhead = std::make_unique<DecodeAhead>(
+        [this, pictures = runtime.pictures](AheadFrame const& frame, int slot, std::uint64_t& storedNs) {
+            return decodeAheadFrame(*pictures, frame, slot, storedNs);
+        });
+    return runtime;
 }
 
 Engine::~Engine() = default;
@@ -431,6 +452,35 @@ void Engine::openBuffer()
     bufferReady_ = true;
     auto const seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     logInfo("buffer_ready", {{"cameras", std::to_string(cameras_.size())}, {"seconds", std::to_string(seconds)}});
+}
+
+Engine::ChannelRuntime& Engine::runtimeOf(int channel)
+{
+    return channel == kExportChannel ? export_->runtime : channels_[static_cast<std::size_t>(channel - 1)];
+}
+
+ChannelConfig& Engine::channelConfig(int channel)
+{
+    return channel == kExportChannel ? export_->config : config_.channelList[static_cast<std::size_t>(channel - 1)];
+}
+
+Catalog::Playlist Engine::playlistOf(ChannelRuntime const& runtime) const
+{
+    if (export_ != nullptr && &runtime == &export_->runtime)
+    {
+        return export_->list;
+    }
+    return runtime.playlistId.empty() ? Catalog::Playlist{} : findPlaylist(catalog_, runtime.playlistId);
+}
+
+ClipRef Engine::clipOf(ChannelRuntime const& runtime, std::string const& id) const
+{
+    if (export_ != nullptr && &runtime == &export_->runtime)
+    {
+        auto const it = export_->clips.find(id);
+        return it == export_->clips.end() ? ClipRef{} : it->second;
+    }
+    return catalog_.clip(id);
 }
 
 FrameRing const* Engine::ringOf(int camera) const
@@ -903,12 +953,17 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
 {
     std::unique_lock lock{mutex_};
     RenderedFrame rendered;
-    if (channel < 1 || channel > static_cast<int>(channels_.size()))
+    bool const exported = channel == kExportChannel; // a grain of a finished clip (download.cpp), not of an output
+    if (exported ? export_ == nullptr : channel < 1 || channel > static_cast<int>(channels_.size()))
     {
         return rendered;
     }
-    auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
-    auto const& cfg = config_.channelList[static_cast<std::size_t>(channel - 1)];
+    auto& runtime = runtimeOf(channel);
+    if (runtime.exporting)
+    {
+        return renderExportCard(channel, lock, outputTaiNs, audioReady);
+    }
+    auto const& cfg = channelConfig(channel);
     auto const period = runtime.scheduler.framePeriodNs;
     if (cfg.lockToFirst && channel > 1)
     {
@@ -934,7 +989,10 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     {
         finishClip(channel);
     }
-    readAhead(channel);
+    if (!exported)
+    {
+        readAhead(channel); // the loader is the outputs'; an export reads what it needs itself
+    }
     int const camera = runtime.scheduler.camera;
     auto const position = static_cast<std::uint64_t>(std::max<std::int64_t>(0, runtime.scheduler.positionNs));
     // Live: the recorder stores frame M-2 just as grain M starts. Wait briefly for it instead of
@@ -1109,7 +1167,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     }
     mixAux(channel, lock, pcm, still, !silent || outgoingAudible, outputTaiNs);
     meterPeaks(runtime.levels, pcm, bus, static_cast<double>(period) / 1e9);
-    if (monitor_ != nullptr)
+    if (monitor_ != nullptr && !exported)
     {
         monitor_->channelAudio(channel, pcm);
     }
@@ -1128,13 +1186,14 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     auto const periodSrc = sourcePeriod(camera);
     std::uint64_t const taiA = static_cast<std::uint64_t>(pick.frameA) * periodSrc;
     std::uint64_t const taiB = static_cast<std::uint64_t>(pick.frameB) * periodSrc;
-    planFlows(channel);
-    planDecodes(channel, pick, motion);
     bool const wantFlow = motion == MotionMode::Interpolate && pick.kind == SourcePick::Kind::Interpolate;
+    FlowAhead::Pair const own{flowKey(camera, taiA, taiB), camera, taiA, taiB, FlowAhead::Clock::now() + std::chrono::hours(1), {}};
+    planFlows(channel, exported && wantFlow ? &own : nullptr);
+    planDecodes(channel, pick, motion);
     // A grain that interpolates: with its flow (a hit), or blended because the flow is not ready yet (a
     // fallback, logged at most every 10 s). Lock held.
     auto const countFlow = [&](bool ready) {
-        Labels const labels{{"channel", std::to_string(channel)}};
+        Labels const labels{{"channel", channelLabel(channel)}};
         if (ready)
         {
             metrics_.inc("flow_cache_hits_total", labels);
@@ -1144,7 +1203,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         ++runtime.fallbackLog.unlogged;
         if (auto const count = runtime.fallbackLog.toLog(taiNowNs()); count != 0)
         {
-            logWarn("interpolation_fallback", {{"channel", std::to_string(channel)}, {"fallbacks", std::to_string(count)},
+            logWarn("interpolation_fallback", {{"channel", channelLabel(channel)}, {"fallbacks", std::to_string(count)},
                                                   {"flow_ms", std::to_string(std::lround(runtime.ahead->flowSeconds() * 1000))}});
         }
     };
@@ -1268,7 +1327,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         bool const second = storedB && storedA && storedB->taiNs != storedA->taiNs;
         GpuPicture gpuPicture;
         // Held until the picture is done.
-        auto const flow = wantFlow && second ? ahead.find(flowKey(camera, taiA, taiB)).gpu : nullptr;
+        auto const flow = wantFlow && second ? (exported ? ahead.wait(own.key) : ahead.find(own.key)).gpu : nullptr;
         bool onGpu = false;
         if (storedA && !storedA->jpeg.empty())
         {
@@ -1288,7 +1347,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
             countDecodeAhead(channel, taker);
             if (onGpu && repeated)
             {
-                metrics_.inc("playout_repeated_pictures_total", {{"channel", std::to_string(channel)}});
+                metrics_.inc("playout_repeated_pictures_total", {{"channel", channelLabel(channel)}});
             }
             else if (onGpu)
             {
@@ -1389,7 +1448,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         lock.lock();
         if (repeated)
         {
-            metrics_.inc("playout_repeated_pictures_total", {{"channel", std::to_string(channel)}});
+            metrics_.inc("playout_repeated_pictures_total", {{"channel", channelLabel(channel)}});
         }
     }
     // Black is one cached grain: filling, packing and thumbnailing a black frame for every
@@ -1452,9 +1511,9 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     {
         // Interpolation on the CPU (REPLAY_ALLOW_CPU_INTERP without a GPU) with the flow computed ahead; blended
         // while it is not ready.
-        auto const flow = runtime.ahead->find(flowKey(camera, taiA, taiB)).cpu;
         auto const op = operatingPoint(config_.preset);
         lock.unlock();
+        auto const flow = (exported ? runtime.ahead->wait(own.key) : runtime.ahead->find(own.key)).cpu;
         if (flow)
         {
             picture = fromFloat(interpolateFrames(toFloat(frameA), toFloat(frameB), flow->forward, flow->backward, static_cast<float>(pick.phase), op));
@@ -1489,9 +1548,72 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     rendered.exact = exact;
     rendered.camera = camera;
     auto const tcTai = cfg.timecode == TcMode::Source ? position : outputTaiNs;
-    auto const tc = timecodeFromTai(tcTai, config_.format.rateNum, config_.format.rateDen, false);
-    rendered.timecode = tc.format();
+    setTimecode(rendered, tcTai);
     runtime.timecode = rendered.timecode;
+
+    if (runtime.mix.active && runtime.scheduler.playing)
+    {
+        ++runtime.mix.done;
+        if (runtime.mix.done >= std::max(runtime.mix.videoFrames, runtime.mix.audioFrames) && runtime.mix.audioSamples >= runtime.mix.audioTotal)
+        {
+            runtime.mix.active = false;
+        }
+    }
+    rendered.audio = std::move(pcm);
+    if (exported)
+    {
+        return rendered;
+    }
+    metrics_.set("channel_speed", {{"channel", channelLabel(channel)}}, runtime.scheduler.speed);
+    metrics_.set("channel_state", {{"channel", channelLabel(channel)}}, runtime.liveMode ? 0 : runtime.scheduler.playing ? 1 : 2);
+    if (mosaic_ != nullptr && mosaicDue(outputTaiNs) && rendered.v210.size() >= v210Size(config_.format.width, config_.format.height))
+    {
+        // The channel's preview tile, without the engine lock (the tile is this channel's alone).
+        lock.unlock();
+        if (!devicePicture || !mosaic_->drawGpuPicture(channel - 1))
+        {
+            mosaic_->drawV210(channel - 1, rendered.v210.data(), config_.format.width, config_.format.height);
+        }
+    }
+    return rendered;
+}
+
+RenderedFrame Engine::renderExportCard(int channel, std::unique_lock<std::recursive_mutex>& lock, std::uint64_t outputTaiNs, AudioReady const& audioReady)
+{
+    auto& runtime = runtimeOf(channel);
+    RenderedFrame rendered;
+    int const bus = busChannels(config_.audioTracks);
+    int const samples = audioSamplesForFrame(timestampToIndex(config_.format.rateNum, config_.format.rateDen, outputTaiNs), config_.format.rateNum,
+        config_.format.rateDen, 48000);
+    rendered.audio.assign(static_cast<std::size_t>(samples) * static_cast<std::size_t>(bus), 0.f);
+    meterPeaks(runtime.levels, rendered.audio, bus, static_cast<double>(runtime.scheduler.framePeriodNs) / 1e9);
+    setTimecode(rendered, outputTaiNs);
+    runtime.timecode = rendered.timecode;
+    rendered.positionNs = static_cast<std::uint64_t>(std::max<std::int64_t>(0, runtime.scheduler.positionNs));
+    rendered.speed = 0;
+    rendered.motion = motionName(MotionMode::Repeat);
+    rendered.camera = runtime.scheduler.camera;
+    lock.unlock();
+    if (monitor_ != nullptr)
+    {
+        monitor_->channelAudio(channel, rendered.audio);
+    }
+    if (audioReady)
+    {
+        audioReady(rendered.audio);
+    }
+    rendered.v210 = exportCard_;
+    if (mosaic_ != nullptr && mosaicDue(outputTaiNs))
+    {
+        mosaic_->drawV210(channel - 1, rendered.v210.data(), config_.format.width, config_.format.height);
+    }
+    return rendered;
+}
+
+void Engine::setTimecode(RenderedFrame& rendered, std::uint64_t taiNs) const
+{
+    auto const tc = timecodeFromTai(taiNs, config_.format.rateNum, config_.format.rateDen, false);
+    rendered.timecode = tc.format();
     AncPacket packet;
     packet.tc = tc;
     rendered.anc = encodeAncGrain(packet);
@@ -1505,28 +1627,6 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         packet.line = 572;
         rendered.ancSecond = encodeAncGrain(packet);
     }
-
-    if (runtime.mix.active && runtime.scheduler.playing)
-    {
-        ++runtime.mix.done;
-        if (runtime.mix.done >= std::max(runtime.mix.videoFrames, runtime.mix.audioFrames) && runtime.mix.audioSamples >= runtime.mix.audioTotal)
-        {
-            runtime.mix.active = false;
-        }
-    }
-    rendered.audio = std::move(pcm);
-    metrics_.set("channel_speed", {{"channel", std::to_string(channel)}}, runtime.scheduler.speed);
-    metrics_.set("channel_state", {{"channel", std::to_string(channel)}}, runtime.liveMode ? 0 : runtime.scheduler.playing ? 1 : 2);
-    if (mosaic_ != nullptr && mosaicDue(outputTaiNs) && rendered.v210.size() >= v210Size(config_.format.width, config_.format.height))
-    {
-        // The channel's preview tile, without the engine lock (the tile is this channel's alone).
-        lock.unlock();
-        if (!devicePicture || !mosaic_->drawGpuPicture(channel - 1))
-        {
-            mosaic_->drawV210(channel - 1, rendered.v210.data(), config_.format.width, config_.format.height);
-        }
-    }
-    return rendered;
 }
 
 void Engine::planFlows()
@@ -1538,16 +1638,20 @@ void Engine::planFlows()
     }
 }
 
-void Engine::planFlows(int channel)
+void Engine::planFlows(int channel, FlowAhead::Pair const* first)
 {
     // None while the channel is live, black or does not interpolate, and none whose frame B is not recorded
     // yet (close to live). A locked channel moves with channel 1.
-    auto const& runtime = channels_[static_cast<std::size_t>(channel - 1)];
-    auto const& cfg = config_.channelList[static_cast<std::size_t>(channel - 1)];
+    auto const& runtime = runtimeOf(channel);
+    auto const& cfg = channelConfig(channel);
     int const camera = runtime.scheduler.camera;
     auto const* ring = ringOf(camera);
     std::vector<FlowAhead::Pair> plan;
-    if (cfg.motion == MotionMode::Interpolate && gpuInterpolate() && !runtime.liveMode && !runtime.black && ring != nullptr)
+    if (first != nullptr)
+    {
+        plan.push_back(*first);
+    }
+    if (!runtime.exporting && cfg.motion == MotionMode::Interpolate && gpuInterpolate() && !runtime.liveMode && !runtime.black && ring != nullptr)
     {
         auto const periodSrc = sourcePeriod(camera);
         auto const newest = ring->newestNs();
@@ -1559,7 +1663,8 @@ void Engine::planFlows(int channel)
             auto const b = static_cast<std::uint64_t>(pair.frameB) * periodSrc;
             if (b <= newest)
             {
-                plan.push_back({flowKey(camera, a, b), camera, a, b, now + std::chrono::nanoseconds(pair.last * moving.framePeriodNs)});
+                auto const at = [&](int grain) { return now + std::chrono::nanoseconds(grain * moving.framePeriodNs); };
+                plan.push_back({flowKey(camera, a, b), camera, a, b, channel == kExportChannel ? now + std::chrono::hours(1) : at(pair.last), at(pair.first)});
             }
         }
     }
@@ -1569,6 +1674,20 @@ void Engine::planFlows(int channel)
 AheadFlow Engine::computeFlow(FlowAhead::Pair const& pair, int channel)
 {
     // On the channel's worker, without the engine lock: the rings have their own.
+    if (channel == kExportChannel)
+    {
+        // Flows computed at the same time share the GPU and take longer each: an export's starts only while the
+        // outputs have theirs for the next grains.
+        auto const latest = FlowAhead::Clock::now() + kExportFlowWait;
+        auto const needed = [&] {
+            return std::any_of(channels_.begin(), channels_.end(),
+                [](ChannelRuntime const& output) { return output.ahead->missing(FlowAhead::Clock::now() + kExportFlowSlack); });
+        };
+        while (needed() && FlowAhead::Clock::now() < latest)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
     AheadFlow flow;
     auto const op = operatingPoint(config_.preset);
     auto const* ring = ringOf(pair.camera);
@@ -1589,7 +1708,7 @@ AheadFlow Engine::computeFlow(FlowAhead::Pair const& pair, int channel)
             std::to_string(pair.camera) + ":" + std::to_string(b->taiNs), op, config_.format.width, config_.format.height, gpuSeconds);
         if (flow.gpu)
         {
-            metrics_.observe("frame_gpu_seconds", {{"channel", std::to_string(channel)}, {"stage", "flow"}}, gpuSeconds);
+            metrics_.observe("frame_gpu_seconds", {{"channel", channelLabel(channel)}, {"stage", "flow"}}, gpuSeconds);
         }
         return flow;
     }
@@ -1608,8 +1727,8 @@ void Engine::planDecodes(int channel, SourcePick const& current, MotionMode moti
 {
     // None while black, and none not recorded yet (close to live: those are decoded on the output thread). A
     // locked channel moves at channel 1's speed. Lock held, no reads, no allocation.
-    auto const& runtime = channels_[static_cast<std::size_t>(channel - 1)];
-    auto const& cfg = config_.channelList[static_cast<std::size_t>(channel - 1)];
+    auto const& runtime = runtimeOf(channel);
+    auto const& cfg = channelConfig(channel);
     // Both frames of a grain between two (on the CPU for a blend), and both entries of a mix.
     bool const gpu = runtime.pictures->gpu != nullptr;
     auto const source = [&](Scheduler const& scheduler, SourcePick const& pick, MotionMode mode) {
@@ -1735,7 +1854,7 @@ bool Engine::decodeAheadFrame(AheadPictures& pictures, AheadFrame const& frame, 
     int const height = config_.format.height;
     if (pictures.gpu)
     {
-        gpuPrepareThread(GpuPriority::Playout);
+        gpuPrepareThread(pictures.background ? GpuPriority::Flow : GpuPriority::Playout);
         return gpuDecodePicture(*pictures.gpu, slot, stored->jpeg.data(), stored->jpeg.size(), width, height);
     }
     auto& v210 = pictures.v210[static_cast<std::size_t>(slot)];
@@ -1753,10 +1872,10 @@ void Engine::countDecodeAhead(int channel, AheadTaker const& taker)
         }
         auto const& taken = taker.taken[i];
         auto const result = taken.result == DecodeAhead::Result::Hit ? "hit" : taken.result == DecodeAhead::Result::Late ? "late" : "miss";
-        metrics_.inc("decode_ahead_frames_total", {{"channel", std::to_string(channel)}, {"result", result}});
+        metrics_.inc("decode_ahead_frames_total", {{"channel", channelLabel(channel)}, {"result", result}});
         if (taken.planned)
         {
-            metrics_.observe("decode_ahead_wait_seconds", {{"channel", std::to_string(channel)}}, std::chrono::duration<double>(taken.waited).count());
+            metrics_.observe("decode_ahead_wait_seconds", {{"channel", channelLabel(channel)}}, std::chrono::duration<double>(taken.waited).count());
         }
     }
 }
@@ -1770,7 +1889,7 @@ Engine::ClipEnd Engine::planClipEnd(ChannelRuntime const& runtime, Catalog::Play
         std::vector<bool> present;
         for (auto const& item : list.entries)
         {
-            present.push_back(!catalog_.clip(item.clipId).id.empty());
+            present.push_back(!clipOf(runtime, item.clipId).id.empty());
         }
         int const next = idleNext(present, runtime.playlistIndex);
         if (next >= 0)
@@ -1778,7 +1897,7 @@ Engine::ClipEnd Engine::planClipEnd(ChannelRuntime const& runtime, Catalog::Play
             plan.action = EndAction::Next;
             plan.idleNext = true;
             plan.next = next;
-            plan.nextClip = catalog_.clip(list.entries[static_cast<std::size_t>(next)].clipId);
+            plan.nextClip = clipOf(runtime, list.entries[static_cast<std::size_t>(next)].clipId);
             plan.autoAdvance = true;
             return plan;
         }
@@ -1792,7 +1911,7 @@ Engine::ClipEnd Engine::planClipEnd(ChannelRuntime const& runtime, Catalog::Play
     auto action = entry != nullptr ? entry->end : EndAction::Freeze;
     if (entry == nullptr)
     {
-        auto const clip = catalog_.clip(runtime.clipId);
+        auto const clip = clipOf(runtime, runtime.clipId);
         action = clip.id.empty() ? runtime.shot.end : clip.end;
     }
     // A looped playlist plays over and over: its last playable entry's freeze or black wraps to the
@@ -1801,7 +1920,7 @@ Engine::ClipEnd Engine::planClipEnd(ChannelRuntime const& runtime, Catalog::Play
     if (entry != nullptr && list.loop && (action == EndAction::Freeze || action == EndAction::Black))
     {
         int later = playlistNext(list.entries, runtime.playlistIndex);
-        while (later >= 0 && catalog_.clip(list.entries[static_cast<std::size_t>(later)].clipId).id.empty())
+        while (later >= 0 && clipOf(runtime, list.entries[static_cast<std::size_t>(later)].clipId).id.empty())
         {
             later = playlistNext(list.entries, later);
         }
@@ -1819,7 +1938,7 @@ Engine::ClipEnd Engine::planClipEnd(ChannelRuntime const& runtime, Catalog::Play
         plan.autoAdvance = entry->autoAdvance || wraps;
         int next = playlistNext(list.entries, runtime.playlistIndex);
         ClipRef nextClip;
-        while (next >= 0 && (nextClip = catalog_.clip(list.entries[static_cast<std::size_t>(next)].clipId)).id.empty())
+        while (next >= 0 && (nextClip = clipOf(runtime, list.entries[static_cast<std::size_t>(next)].clipId)).id.empty())
         {
             next = playlistNext(list.entries, next);
         }
@@ -1838,8 +1957,8 @@ Engine::ClipEnd Engine::planClipEnd(ChannelRuntime const& runtime, Catalog::Play
 
 void Engine::finishClip(int channel)
 {
-    auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
-    auto const list = runtime.playlistId.empty() ? Catalog::Playlist{} : findPlaylist(catalog_, runtime.playlistId);
+    auto& runtime = runtimeOf(channel);
+    auto const list = playlistOf(runtime);
     auto const plan = planClipEnd(runtime, list);
     if (plan.idleNext)
     {
@@ -1985,8 +2104,8 @@ void Engine::readAhead(int channel)
 
 bool Engine::startIdle(int channel)
 {
-    auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
-    auto const& id = config_.channelList[static_cast<std::size_t>(channel - 1)].idlePlaylist;
+    auto& runtime = runtimeOf(channel);
+    auto const& id = channelConfig(channel).idlePlaylist;
     if (id.empty())
     {
         return false;
@@ -2006,7 +2125,7 @@ bool Engine::startIdle(int channel)
     runtime.scheduler.playing = true;
     runtime.shot.clipId = list.id;
     runtime.shot.state = ShotState::Playing;
-    logInfo("idle_playlist", {{"channel", std::to_string(channel)}, {"playlist", list.id}});
+    logInfo("idle_playlist", {{"channel", channelLabel(channel)}, {"playlist", list.id}});
     return true;
 }
 
@@ -2368,6 +2487,11 @@ void Engine::applyTally(TslMessage const& message)
             {
                 continue;
             }
+            if (runtime.exporting)
+            {
+                logWarn("tally_ignored", {{"channel", std::to_string(channel)}, {"label", cfg.label}, {"reason", "exporting"}});
+                continue;
+            }
             play(channel);
             runtime.tallyPlayNs = taiNowNs();
             metrics_.inc("tally_plays_total", {{"channel", std::to_string(channel)}});
@@ -2567,7 +2691,7 @@ ClipRef Engine::clip(std::string const& id) const
 
 void Engine::cueClip(int channel, ClipRef const& clip, PlaylistEntry const* entry)
 {
-    auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    auto& runtime = runtimeOf(channel);
     runtime.liveMode = false;
     runtime.black = false;
     runtime.idle = false;
@@ -2604,8 +2728,8 @@ void Engine::cueClip(int channel, ClipRef const& clip, PlaylistEntry const* entr
     }
     runtime.decodeAhead->plan(cued.data(), count);
     bool ok = false;
-    config_.channelList[static_cast<std::size_t>(channel - 1)].motion = parseMotion(clip.motion, &ok);
-    config_.channelList[static_cast<std::size_t>(channel - 1)].audio = parseAudioMode(clip.audio, &ok);
+    channelConfig(channel).motion = parseMotion(clip.motion, &ok);
+    channelConfig(channel).audio = parseAudioMode(clip.audio, &ok);
 }
 
 void Engine::playClip(int channel, std::string const& clipId)
@@ -3843,7 +3967,8 @@ std::vector<std::uint8_t> Engine::previewJpeg(int channel) const
         {
             return {};
         }
-        auto const& v210 = channels_[static_cast<std::size_t>(channel - 1)].lastV210;
+        auto const& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+        auto const& v210 = runtime.exporting ? exportCard_ : runtime.lastV210;
         if (v210.size() < v210Size(config_.format.width, config_.format.height))
         {
             return {};
@@ -4096,17 +4221,18 @@ std::uint64_t Engine::freeBytes() const
 
 Catalog::Playlist const& Engine::currentPlaylist(int channel)
 {
-    auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
-    auto const key = runtime.playlistId + "#" + std::to_string(catalogVersion_);
+    auto& runtime = runtimeOf(channel);
+    // An export plays what the playlist was when it started.
+    auto const key = runtime.playlistId + "#" + std::to_string(channel == kExportChannel ? 0 : catalogVersion_);
     if (key != runtime.planKey)
     {
         runtime.planKey = key;
-        runtime.plan = runtime.playlistId.empty() ? Catalog::Playlist{} : findPlaylist(catalog_, runtime.playlistId);
+        runtime.plan = playlistOf(runtime);
         runtime.planLengths.clear();
         runtime.planMaxTransition = 0;
         for (auto const& entry : runtime.plan.entries)
         {
-            auto const clip = catalog_.clip(entry.clipId);
+            auto const clip = clipOf(runtime, entry.clipId);
             runtime.planLengths.push_back(clip.id.empty() ? -1 : remainingNs(static_cast<std::int64_t>(clip.inNs), clip.outNs, entry.speed));
             runtime.planMaxTransition = std::max(runtime.planMaxTransition, transitionPlan(entry).length());
         }
@@ -4117,7 +4243,7 @@ Catalog::Playlist const& Engine::currentPlaylist(int channel)
 
 void Engine::maybeStartTransition(int channel)
 {
-    auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    auto& runtime = runtimeOf(channel);
     if (runtime.mix.active || runtime.liveMode || runtime.black || !runtime.scheduler.playing || runtime.playlistId.empty() || runtime.clipId.empty() ||
         !runtime.hasOut)
     {
@@ -4150,7 +4276,7 @@ void Engine::maybeStartTransition(int channel)
         return;
     }
     auto const& entry = list.entries[static_cast<std::size_t>(index)];
-    auto const exists = [&](int i) { return !catalog_.clip(list.entries[static_cast<std::size_t>(i)].clipId).id.empty(); };
+    auto const exists = [&](int i) { return !clipOf(runtime, list.entries[static_cast<std::size_t>(i)].clipId).id.empty(); };
     // The entry finishClip plays next: the idle playlist plays every entry on; otherwise `next` (or a looped
     // playlist's wrap) with auto-advance.
     int next = -1;
@@ -4192,7 +4318,7 @@ void Engine::maybeStartTransition(int channel)
     // A transition must complete before the incoming entry reaches its own OUT (finishClip there would cut the
     // mix off mid-crossfade): it takes at most the incoming entry's length less the default cut crossfade (so the
     // join after it still gets one), and at most the outgoing grains left when it starts late.
-    if (auto const nextClip = catalog_.clip(incoming.clipId); !nextClip.id.empty() && nextClip.outNs > nextClip.inNs)
+    if (auto const nextClip = clipOf(runtime, incoming.clipId); !nextClip.id.empty() && nextClip.outNs > nextClip.inNs)
     {
         double const nextSpeed = std::max(kMinClipSpeed, incoming.speed);
         auto const frames = static_cast<int>(std::floor(static_cast<double>(nextClip.outNs - nextClip.inNs) / (nextSpeed * static_cast<double>(period))));
@@ -4204,7 +4330,7 @@ void Engine::maybeStartTransition(int channel)
     {
         return;
     }
-    auto const& cfg = config_.channelList[static_cast<std::size_t>(channel - 1)];
+    auto const& cfg = channelConfig(channel);
     ChannelRuntime::Mix mix;
     mix.scheduler = runtime.scheduler;
     mix.outNs = runtime.outNs;
@@ -4223,8 +4349,8 @@ void Engine::maybeStartTransition(int channel)
     }
     mix.active = true;
     runtime.mix = mix;
-    metrics_.inc("transitions_total", {{"channel", std::to_string(channel)}, {"kind", plan.videoFrames > 0 ? "mix" : "cut"}});
-    logInfo("transition", {{"channel", std::to_string(channel)}, {"playlist", runtime.playlistId}, {"from", outgoingClip}, {"to", runtime.clipId},
+    metrics_.inc("transitions_total", {{"channel", channelLabel(channel)}, {"kind", plan.videoFrames > 0 ? "mix" : "cut"}});
+    logInfo("transition", {{"channel", channelLabel(channel)}, {"playlist", runtime.playlistId}, {"from", outgoingClip}, {"to", runtime.clipId},
                               {"frames", std::to_string(plan.videoFrames)}, {"audio_frames", std::to_string(plan.audioFrames)}});
 }
 
@@ -4337,7 +4463,7 @@ std::vector<float> Engine::readAuxSamples(std::string const& source, ClipRef con
 
 void Engine::mixAux(int channel, std::unique_lock<std::recursive_mutex>& lock, std::vector<float>& pcm, bool still, bool ownAudible, std::uint64_t outputTaiNs)
 {
-    auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    auto& runtime = runtimeOf(channel);
     auto const& list = currentPlaylist(channel);
     bool const onList = !runtime.liveMode && !runtime.playlistId.empty() && !list.id.empty() && !list.aux.source.empty();
     if (onList && (runtime.auxPlaylist != list.id || runtime.auxRestart || runtime.aux.source != list.aux.source))
@@ -4366,7 +4492,7 @@ void Engine::mixAux(int channel, std::unique_lock<std::recursive_mutex>& lock, s
     }
     auto const aux = runtime.aux;
     auto const length = aux.source == list.aux.source ? runtime.planAuxLength : auxLength(aux.source);
-    auto const clip = aux.source.rfind(kAudioItemPrefix, 0) == 0 ? ClipRef{} : catalog_.clip(aux.source);
+    auto const clip = aux.source.rfind(kAudioItemPrefix, 0) == 0 ? ClipRef{} : clipOf(runtime, aux.source);
     // The time to the playlist's end (its countdown) for the end fade: none when it does not end. A looped or
     // idle playlist does not end: its countdown is only the end of this pass (no fade, no jump back at the wrap).
     std::int64_t remaining = -1;
@@ -4401,7 +4527,7 @@ void Engine::mixAux(int channel, std::unique_lock<std::recursive_mutex>& lock, s
         position += n;
     }
     lock.lock();
-    auto& rt = channels_[static_cast<std::size_t>(channel - 1)];
+    auto& rt = runtimeOf(channel);
     double const level = dbToGain(aux.levelDb);
     double const runStep = 1.0 / (2.0 * static_cast<double>(std::max<std::int64_t>(1, frames)));
     double const attack = aux.attackMs * 48.0;
@@ -4543,7 +4669,8 @@ std::string Engine::statusJson() const
             << ",\"playlist_index\":" << channel.playlistIndex << ",\"play_on_tally\":" << (cfg.playOnTally ? "true" : "false")
             << ",\"tsl_lh\":" << channel.tslLh << ",\"tsl_rh\":" << channel.tslRh << ",\"tsl_text_tally\":" << channel.tslText
             << ",\"tally\":" << effectiveTally(channel.tslLh, channel.tslRh, channel.tslText) << ",\"tally_play_ns\":" << channel.tallyPlayNs
-            << ",\"idle_playlist\":" << jsonString(cfg.idlePlaylist) << ",\"idle\":" << (channel.idle ? "true" : "false") << ",\"senders\":{";
+            << ",\"idle_playlist\":" << jsonString(cfg.idlePlaylist) << ",\"idle\":" << (channel.idle ? "true" : "false")
+            << ",\"exporting\":" << (channel.exporting ? "true" : "false") << ",\"senders\":{";
         for (auto const kind : senderKeys(config_.audioTracks))
         {
             out << (kind.kind == SenderKind::Video ? "\"" : ",\"") << senderName(kind, config_.audioTracks) << "\":" << (senderEnabled(cfg.index, kind) ? "true" : "false");

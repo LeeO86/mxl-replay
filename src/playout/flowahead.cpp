@@ -53,6 +53,24 @@ AheadFlow FlowAhead::find(std::string const& key)
     return it->second.flow;
 }
 
+AheadFlow FlowAhead::wait(std::string const& key)
+{
+    {
+        std::unique_lock lock{mutex_};
+        done_.wait(lock, [&] {
+            return stop_ || flows_.count(key) != 0 ||
+                   (computing_ != key && std::none_of(plan_.begin(), plan_.end(), [&](Pair const& pair) { return pair.key == key; }));
+        });
+    }
+    return find(key);
+}
+
+bool FlowAhead::missing(Clock::time_point until) const
+{
+    std::lock_guard lock{mutex_};
+    return std::any_of(plan_.begin(), plan_.end(), [&](Pair const& pair) { return pair.needed < until && flows_.count(pair.key) == 0; });
+}
+
 double FlowAhead::flowSeconds() const
 {
     std::lock_guard lock{mutex_};
@@ -103,6 +121,7 @@ void FlowAhead::run()
             continue;
         }
         auto const pair = *next;
+        computing_ = pair.key;
         lock.unlock();
         auto const began = Clock::now();
         auto flow = compute_(pair);
@@ -122,6 +141,8 @@ void FlowAhead::run()
             flows_.erase(oldest);
         }
         flows_[pair.key] = Entry{std::move(flow), ++uses_};
+        computing_.clear();
+        done_.notify_all();
         // A device flow is freed on this thread's stream, not under the lock the playout takes.
         lock.unlock();
         evicted = {};

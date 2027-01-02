@@ -84,6 +84,27 @@ TEST_CASE("pairs ahead follow a speed ramp, and a paused channel keeps its pair 
     CHECK(flowKey(2, 40000000, 60000000) != flowKey(1, 40000000, 60000000));
 }
 
+TEST_CASE("an export waits for a flow, and sees what an output still misses")
+{
+    FlowAhead ahead([](FlowAhead::Pair const&) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        AheadFlow flow;
+        flow.cpu = std::make_shared<FlowPair const>();
+        return flow;
+    });
+    auto const now = FlowAhead::Clock::now();
+    FlowAhead::Pair pair;
+    pair.key = "a";
+    pair.due = now + std::chrono::seconds(2);
+    pair.needed = now + std::chrono::seconds(1);
+    ahead.plan({pair});
+    CHECK(ahead.missing(now + std::chrono::seconds(2)));
+    CHECK_FALSE(ahead.missing(now + std::chrono::milliseconds(500))); // needed later
+    CHECK(ahead.wait("a").cpu);
+    CHECK_FALSE(ahead.missing(now + std::chrono::seconds(2)));
+    CHECK_FALSE(ahead.wait("b").cpu); // not planned: not waited for
+}
+
 TEST_CASE("the flow worker computes the plan in order, follows a new plan and skips a pair it cannot finish in time")
 {
     std::mutex mutex;

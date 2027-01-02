@@ -5,7 +5,7 @@ import { computed, ref } from "vue";
 import ClipInspector from "./ClipInspector.vue";
 import Segmented from "./Segmented.vue";
 import { api, END_ACTIONS, fmtNs, fmtSpeed } from "../api.js";
-import { download, startDownload } from "../downloads.js";
+import { asked, download } from "../downloads.js";
 import { act, cameraLabel, refreshLists, state } from "../store.js";
 
 const query = ref("");
@@ -184,7 +184,7 @@ function upload() {
           <td><span class="pill" :class="sourceOf(clip).kind">{{ sourceOf(clip).text }}</span></td>
           <td class="actions-cell">
             <button class="btn small" @click="editing = clip">Edit</button>
-            <button class="btn small secondary" :disabled="download?.state === 'running'" :title="`The recording from IN to OUT as an MXF file (${download?.codec}) with every audio channel`" @click="startDownload('clips', clip.id)">Download</button>
+            <button class="btn small secondary" :disabled="download?.state === 'running'" :title="`An MXF file (${download?.codec}): the original recording or the finished clip`" @click="asked = { kind: 'clips', id: clip.id, name: clip.name || clip.id }">Download</button>
             <button class="btn small secondary" title="JPEG frames and a WAV into the replay's own storage" @click="exportClip(clip)">Export</button>
             <button class="btn small secondary" :disabled="clip.library" :title="clip.library ? 'already in library storage' : ''" @click="consolidate(clip)">
               Consolidate

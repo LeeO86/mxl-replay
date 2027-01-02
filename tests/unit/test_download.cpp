@@ -3,8 +3,10 @@
 #include "config/config.hpp"
 #include "media/mxf.hpp"
 #include "media/timebase.hpp"
+#include "media/v210.hpp"
 #include "ops/api.hpp"
 #include "ops/httpserver.hpp"
+#include "tally/tsl.hpp"
 #include "util/json.hpp"
 
 extern "C" {
@@ -18,6 +20,7 @@ extern "C" {
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -381,6 +384,232 @@ TEST_CASE("one download at a time; one that is stopped makes room for the next")
     CHECK(bench.download().get("state")->text == "running");
     CHECK_FALSE(std::filesystem::exists(bench.engine.downloadDirectory() + "/" + id + ".mxf"));
     // The engine ends with a download running: it stops it and leaves no file.
+}
+
+TEST_CASE("a finished clip has the clip's speed, its whole length, and no sound below 100 %")
+{
+    Bench bench("finished-clip", {{"CH1_MOTION", "repeat"}});
+    bench.record(40);
+    auto const id = bench.clip("slow", 10, 14);
+    REQUIRE(bench.call("PATCH", "/api/v1/clips/" + id, R"({"speed":0.5})").status == 200);
+    REQUIRE(bench.call("POST", "/api/v1/clips/" + id + "/download", R"({"kind":"finished","channel":1})").status == 202);
+    CHECK(bench.download().get("kind")->text == "finished");
+    CHECK(bench.download().get("channel")->text == "1");
+    REQUIRE(bench.finished() == "ready");
+    CHECK(bench.download().get("progress")->text == "1");
+    auto const file = readMxf(bench.call("GET", "/api/v1/downloads/" + bench.download().get("id")->text).file);
+    // IN, a half, 11, … up to OUT: every picture twice, OUT once.
+    REQUIRE(file.luma.size() == 9);
+    for (std::size_t i = 0; i < 9; ++i)
+    {
+        CAPTURE(i);
+        CHECK(std::abs(file.luma[i].first - (280 + 4 * static_cast<int>(i))) <= 8);
+    }
+    CHECK(file.timecode == "00:00:20:10");
+    REQUIRE(file.audio.size() == 3);
+    for (auto const& track : file.audio)
+    {
+        CHECK(std::all_of(track.begin(), track.end(), [](int sample) { return sample == 0; }));
+    }
+
+    // At 100 % it has the sound of its pictures.
+    REQUIRE(bench.call("PATCH", "/api/v1/clips/" + id, R"({"speed":1})").status == 200);
+    REQUIRE(bench.call("POST", "/api/v1/clips/" + id + "/download", R"({"kind":"finished","channel":1})").status == 202);
+    REQUIRE(bench.finished() == "ready");
+    auto const full = readMxf(bench.call("GET", "/api/v1/downloads/" + bench.download().get("id")->text).file);
+    REQUIRE(full.luma.size() == 5);
+    CHECK(std::abs(full.audio[1][3 * 960 + 10] / 8388607.0 - 0.213) < 1e-6);
+}
+
+TEST_CASE("a finished playlist is what the channel plays: order, speeds, transitions and the aux track")
+{
+    Bench bench("finished-list", {{"REPLAY_CHANNELS", "2"}, {"REPLAY_AUDIO_TRACKS", R"([{"key":"a","label":"A","format":"stereo"}])"}});
+    for (int i = 0; i < 100; ++i)
+    {
+        std::vector<float> audio(960 * 2, 0.05F + static_cast<float>(i) * 0.002F);
+        auto const tai = kBase + static_cast<std::uint64_t>(i) * kPeriod;
+        bench.engine.ingestAudio(1, tai, std::move(audio), 2);
+        bench.engine.ingestVideo(1, 1, tai, flat(256, 128, 100 + 8 * i));
+    }
+    auto const a = bench.clip("a", 10, 30);
+    auto const b = bench.clip("b", 60, 80);
+    auto const music = bench.clip("music", 40, 55);
+    auto const list = idOf(bench.call("POST", "/api/v1/playlists",
+        R"({"name":"Show","entries":[{"clip_id":")" + a + R"("},{"clip_id":")" + b + R"(","speed":0.5,"transition":"mix","transition_frames":6},{"clip_id":")" + a +
+            R"(","speed":1,"transition":"mix","transition_frames":10}],"aux":{"source":")" + music + R"(","loop":true}})"));
+
+    // What channel 2 plays, until the list ends.
+    std::vector<int> luma;
+    std::vector<float> sound;
+    bench.engine.playPlaylist(2, list, true);
+    for (int i = 0; i < 200; ++i)
+    {
+        auto const grain = bench.engine.render(2, (5000 + static_cast<std::uint64_t>(i)) * kPeriod);
+        Frame10 picture;
+        picture.allocate(256, 128);
+        unpackV210(grain.v210.data(), 0, picture);
+        luma.push_back(picture.y[40]);
+        sound.push_back(grain.audio[960]);
+    }
+
+    REQUIRE(bench.call("POST", "/api/v1/playlists/" + list + "/download", R"({"kind":"finished","channel":1})").status == 202);
+    REQUIRE(bench.finished() == "ready");
+    auto const file = readMxf(bench.call("GET", "/api/v1/downloads/" + bench.download().get("id")->text).file);
+    // 20 + 40 + 20 grains, less what the two transitions overlap, and the last OUT.
+    CHECK(file.luma.size() > 60);
+    CHECK(file.luma.size() <= 81);
+    // The channel's first grain after Play is IN + 1; the file starts at IN.
+    CHECK(std::abs(file.luma[0].first - 180) <= 8);
+    for (std::size_t i = 1; i < file.luma.size(); ++i)
+    {
+        CAPTURE(i);
+        CHECK(std::abs(file.luma[i].first - luma[i - 1]) <= 6);
+    }
+    // The aux track is in the sound all along, also in the slow motion.
+    for (std::size_t i = 1; i + 1 < file.luma.size(); ++i)
+    {
+        CAPTURE(i);
+        CHECK(file.audio[0][i * 960 + 480] != 0);
+        // The aux starts with both, so it is one grain off against the pictures; and the ducking begins at the start.
+        CHECK((i < 2 || std::abs(file.audio[0][i * 960 + 480] / 8388607.0 - sound[i - 1]) < 0.015));
+    }
+}
+
+TEST_CASE("in a finished playlist an entry that holds or waits is followed by a cut, and a loop ends")
+{
+    Bench bench("finished-hold");
+    bench.record(40);
+    auto const a = bench.clip("a", 0, 4);
+    auto const b = bench.clip("b", 30, 34);
+    auto const list = idOf(bench.call("POST", "/api/v1/playlists", R"({"name":"x","loop":true,"entries":[{"clip_id":")" + a + R"(","end":"freeze"},{"clip_id":")" + b +
+                                                                      R"(","transition":"mix","transition_frames":4,"auto_advance":false},{"clip_id":")" + a + R"(","end":"loop"}]})"));
+    REQUIRE(bench.call("POST", "/api/v1/playlists/" + list + "/download", R"({"kind":"finished","channel":1})").status == 202);
+    REQUIRE(bench.finished() == "ready");
+    auto const file = readMxf(bench.call("GET", "/api/v1/downloads/" + bench.download().get("id")->text).file);
+    // 4 + 4 + 4 steps and the last OUT, less the 2 frames every cut's sound overlaps.
+    CHECK(file.luma.size() == 9);
+    std::string order;
+    for (auto const& line : file.luma)
+    {
+        char const entry = line.first < 260 ? 'a' : line.first > 420 ? 'b' : '?';
+        if (order.empty() || order.back() != entry)
+        {
+            order += entry;
+        }
+    }
+    CHECK(order == "aba");
+    CHECK(std::abs(file.luma.back().first - 232) <= 8);
+}
+
+TEST_CASE("the channel of a finished clip shows the card, takes no command and is as after Stop when it ends")
+{
+    Bench bench("finished-channel", {{"REPLAY_CHANNELS", "2"}, {"TSL_MAP", "0:1"}});
+    bench.record(100);
+    auto const clip = bench.clip("long", 0, 99);
+    std::string entries;
+    for (int i = 0; i < 40; ++i)
+    {
+        entries += (i > 0 ? "," : "") + (R"({"clip_id":")" + clip + R"(","speed":0.25})");
+    }
+    auto const list = idOf(bench.call("POST", "/api/v1/playlists", R"({"name":"long","entries":[)" + entries + "]}"));
+    auto const idle = idOf(bench.call("POST", "/api/v1/playlists", R"({"name":"idle","entries":[{"clip_id":")" + clip + "\"}]}"));
+    auto const path = "/api/v1/playlists/" + list + "/download";
+    auto const channel = [&](char const* key) {
+        Json status;
+        REQUIRE(parseJson(bench.engine.statusJson(), status));
+        auto const* value = status.get("channels")->items[0].get(key);
+        REQUIRE(value != nullptr);
+        return value->kind == Json::Kind::Bool ? std::string(value->boolean ? "true" : "false") : value->text;
+    };
+    CHECK(bench.call("POST", path, R"({"kind":"finished"})").status == 400);
+    CHECK(bench.call("POST", path, R"({"kind":"finished","channel":3})").status == 400);
+    CHECK(bench.call("POST", path, R"({"kind":"other"})").status == 400);
+
+    auto const red = [&](int lh) {
+        TslMessage message;
+        message.displays.resize(1);
+        message.displays[0].lh = lh;
+        return message;
+    };
+    bench.engine.applyTally(red(1));
+    auto const refused = bench.call("POST", path, R"({"kind":"finished","channel":1})");
+    CHECK(refused.status == 409);
+    CHECK(refused.body.find("red tally") != std::string::npos);
+    CHECK(channel("exporting") == "false");
+    CHECK(bench.download().get("state")->text.empty());
+    bench.engine.applyTally(red(0));
+
+    bench.engine.playClip(1, clip);
+    bench.engine.setSpeed(1, 1);
+    (void)bench.engine.render(1, 9000 * kPeriod);
+    auto const id = idOf(bench.call("POST", path, R"({"kind":"finished","channel":1})"));
+    CHECK(channel("exporting") == "true");
+    CHECK(bench.call("POST", "/api/v1/clips/" + clip + "/download").status == 409);
+    auto const grain = bench.engine.render(1, 9001 * kPeriod);
+    Frame10 picture;
+    picture.allocate(256, 128);
+    unpackV210(grain.v210.data(), 0, picture);
+    CHECK(picture.y[0] == 100);
+    CHECK(*std::max_element(picture.y.begin(), picture.y.end()) > 600);
+    REQUIRE(grain.audio.size() == 960 * 3);
+    CHECK(std::all_of(grain.audio.begin(), grain.audio.end(), [](float sample) { return sample == 0; }));
+    CHECK_FALSE(grain.timecode.empty());
+    CHECK_FALSE(grain.anc.empty());
+
+    CHECK(bench.call("POST", "/api/v1/channels/1/transport", R"({"command":"play"})").status == 409);
+    CHECK(bench.call("POST", "/api/v1/channels/1/transport", R"({"command":"stop"})").status == 409);
+    CHECK(bench.call("POST", "/api/v1/shotbox/" + clip, R"({"channel":1})").status == 409);
+    CHECK(bench.call("POST", "/api/v1/playlists/" + idle + "/play", R"({"channel":1})").status == 409);
+    CHECK(bench.call("POST", "/api/v1/control", R"({"channel":1,"action":"play"})").status == 409);
+    CHECK(bench.call("POST", "/api/v1/channels/2/transport", R"({"command":"play"})").status == 200);
+    bench.engine.applyTally(red(1));
+    CHECK(channel("playing") == "false");
+    bench.engine.applyTally(red(0));
+    REQUIRE(bench.download().get("state")->text == "running");
+
+    // Cancelled: the channel holds its last picture, and takes commands again.
+    auto const free = [&] {
+        for (int i = 0; i < 500 && channel("exporting") == "true"; ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return channel("exporting") == "false";
+    };
+    CHECK(bench.call("DELETE", "/api/v1/downloads/" + id).status == 200);
+    REQUIRE(free());
+    CHECK(channel("playing") == "false");
+    CHECK(channel("shot") == "ended");
+    auto const after = bench.engine.render(1, 9002 * kPeriod);
+    unpackV210(after.v210.data(), 0, picture);
+    CHECK(std::abs(picture.y[0] - 208) <= 8);
+    CHECK(bench.call("POST", "/api/v1/channels/1/transport", R"({"command":"play"})").status == 200);
+
+    // Ready, with an idle playlist: it plays.
+    REQUIRE(bench.call("POST", "/api/v1/channels/1/idle-playlist", R"({"playlist":")" + idle + "\"}").status == 200);
+    REQUIRE(bench.call("POST", "/api/v1/clips/" + clip + "/download", R"({"kind":"finished","channel":1})").status == 202);
+    REQUIRE(bench.finished() == "ready");
+    CHECK(channel("exporting") == "false");
+    CHECK(channel("idle") == "true");
+    CHECK(channel("playing") == "true");
+
+    // Failed (its folder is gone): free again too.
+    auto const folder = bench.engine.downloadDirectory();
+    std::filesystem::rename(folder, folder + ".away");
+    std::ofstream(folder) << "no folder";
+    CHECK(bench.call("POST", "/api/v1/clips/" + clip + "/download", R"({"kind":"finished","channel":1})").status == 202);
+    CHECK(bench.finished() == "failed");
+    CHECK(channel("exporting") == "false");
+    CHECK(channel("playing") == "true");
+}
+
+TEST_CASE("channel 1 is not stopped for a finished clip while another channel is locked to it")
+{
+    Bench bench("finished-lock", {{"REPLAY_CHANNELS", "2"}, {"CH2_LOCK", "true"}});
+    bench.record(20);
+    auto const clip = bench.clip("a", 0, 9);
+    CHECK(bench.call("POST", "/api/v1/clips/" + clip + "/download", R"({"kind":"finished","channel":1})").status == 409);
+    CHECK(bench.call("POST", "/api/v1/clips/" + clip + "/download", R"({"kind":"finished","channel":2})").status == 202);
+    CHECK(bench.finished() == "ready");
 }
 
 TEST_CASE("the http server sends a file with its length while it answers others")
