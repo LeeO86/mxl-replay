@@ -244,6 +244,14 @@ button.btn.mark-out { background: var(--bad); color: #fff; }
 .speedrow input[type="range"] { flex: 1; padding: 0; accent-color: var(--accent); background: none; border: 0; }
 .modes { display: grid; grid-template-columns: auto 1fr; gap: .45rem .7rem; align-items: center; font-size: .8rem; }
 .modes > span { color: var(--muted); }
+.lsm-clips { flex: 1 0 auto; display: flex; flex-direction: column; gap: .35rem; }
+.lsm-clips h3 { display: flex; align-items: center; gap: .4rem; }
+.lsm-clips h3 select { flex: 1; min-width: 0; }
+.lsm-clips .list { min-height: 3.2rem; max-height: 17rem; overflow: auto; display: flex; flex-direction: column; gap: .25rem; }
+.lsm-clips .widget-entry { cursor: grab; flex: none; }
+.lsm-clips .widget-entry .pick { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.lsm-clips .widget-entry.over { box-shadow: 0 -3px 0 var(--accent, #3b82f6); }
+.lsm-clips .list.over-end { box-shadow: inset 0 -3px 0 var(--accent, #3b82f6); }
 .hint { font-size: .74rem; color: var(--muted); line-height: 1.45; }
 .lsm-bottom { grid-column: 1 / -1; }
 

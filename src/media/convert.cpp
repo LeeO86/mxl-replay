@@ -343,6 +343,11 @@ UploadResult streamUpload(UploadSource const& source, VideoFormat const& house, 
     AVFormatContext* fmt = demux.fmt;
     int video = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
     int audio = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    // The cover picture of an audio file (MP3, M4A, FLAC) is a video stream too, but the file is audio.
+    if (video >= 0 && audio >= 0 && (fmt->streams[video]->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0)
+    {
+        video = -1;
+    }
     // The audio is read by a second demuxer of its own (the file is read twice): it is taken per house frame.
     AudioReader audioReader;
     bool const hasAudio = audio >= 0 && audioReader.open(source, audio);
