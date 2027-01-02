@@ -5,6 +5,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import ChannelPicker from "./ChannelPicker.vue";
 import CreateClipDialog from "./CreateClipDialog.vue";
 import LivePicture from "./LivePicture.vue";
+import LsmClips from "./LsmClips.vue";
 import Segmented from "./Segmented.vue";
 import Timeline from "./Timeline.vue";
 import { fmtNs, fmtSpeed, SPEED_PRESETS } from "../api.js";
@@ -194,6 +195,8 @@ const recordText = (cam) => (!cam.record ? "OFF" : cam.recording ? "REC" : "NO S
           <Segmented :options="presetOptions" :model-value="preset" fullwidth label="Speed preset" @update:model-value="(s) => setSpeed(reverse ? -s : s)" />
         </div>
       </div>
+
+      <LsmClips />
 
       <div class="hint">
         Keys: <kbd>{{ keyLabel(keymap.markIn) }}</kbd> IN · <kbd>{{ keyLabel(keymap.markOut) }}</kbd> OUT · <kbd>{{ keyLabel(keymap.playPause) }}</kbd> play/pause ·

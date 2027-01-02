@@ -239,6 +239,54 @@ TEST_CASE("a streamed upload gives each house frame once, in order, with its cad
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("an MP3 with a cover picture is audio, not a clip")
+{
+    auto const dir = freshUploadDir("mxl-replay-upload-cover");
+    // ID3v2.3 with one APIC frame (the cover), then 100 silent MPEG-1 layer III frames (128 kbit/s, 48 kHz, 384 bytes).
+    Frame10 picture;
+    picture.allocate(16, 16);
+    picture.fill(512, 512, 512);
+    auto const jpeg = encodeJpeg422(picture, 90);
+    REQUIRE_FALSE(jpeg.empty());
+    std::string body("\0image/jpeg\0\3\0", 14);
+    body.append(reinterpret_cast<char const*>(jpeg.data()), jpeg.size());
+    auto const size = body.size();
+    std::string file("ID3\3\0\0", 6);
+    for (int const shift : {21, 14, 7, 0}) // the tag's size, 7 bits a byte
+    {
+        file.push_back(static_cast<char>(((size + 10) >> shift) & 0x7F));
+    }
+    file += "APIC";
+    for (int const shift : {24, 16, 8, 0})
+    {
+        file.push_back(static_cast<char>((size >> shift) & 0xFF));
+    }
+    file.append(2, '\0');
+    file += body;
+    for (int i = 0; i < 100; ++i)
+    {
+        file += "\xFF\xFB\x94\x04";
+        file.append(380, '\0');
+    }
+    auto const path = dir / "cover.mp3";
+    std::ofstream(path, std::ios::binary).write(file.data(), static_cast<std::streamsize>(file.size()));
+
+    int frames = 0;
+    std::size_t samples = 0;
+    UploadSink sink;
+    sink.frame = [&](std::uint64_t, std::uint32_t, Frame10 const&, std::vector<float> const&) { return ++frames > 0; };
+    sink.audio = [&](float const*, std::size_t count) {
+        samples += count / 2;
+        return true;
+    };
+    auto const result = streamUpload(UploadSource{path.string(), nullptr, 0}, parseVideoFormat("16x8p50"), sink);
+    CHECK(result.error.empty());
+    CHECK(result.audioOnly);
+    CHECK(frames == 0);
+    CHECK(samples > 90 * 1152);
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("a streamed upload stops when the sink says so")
 {
     auto const dir = freshUploadDir("mxl-replay-upload-stop");

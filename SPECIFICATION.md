@@ -515,6 +515,10 @@ The flow step (1–5) is a module behind one interface:
   (frame/second), keyboard (←/→ frame, shift = second).
 - Buttons: IN, OUT, Go IN, Go OUT, Play, Pause, Live, Create clip, speed fader with
   presets. The channel modes are in Settings (§8.3, 1.5.0).
+- Clip list below the speed (1.12.0): a playlist in short form, and the recorded clips, newest
+  first. Drag to reorder the playlist or to add a clip to it; every change is saved at once. A
+  click on a clip is a shotbox click (cue, play, pause). Speeds, end actions, transitions and the
+  aux track stay on the Playlists page.
 - Clip inspector: edit IN/OUT frame-accurately, speed, modes, end action, name,
   colour, tags.
 

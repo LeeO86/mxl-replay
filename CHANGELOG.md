@@ -7,6 +7,14 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 - **A live channel (EE) is two frames later: `REPLAY_LIVE_DELAY_FRAMES` is now 4 by default, not 2** (40 ms more at 50 frames/s). With 2, the picture was often not recorded yet when it was needed, so some frames and their sound came late: 4 to 6 % of the frames took longer than one frame time in a test at 1080p50, and less than 1 % with 4. Clips and slow motion do not change. Set 2 to get the old delay back.
 
+### Added
+
+- **The LSM page has a clip list** below the speed: a playlist in short form and the recorded clips, newest first. Drag to reorder the playlist or to add a clip to it. A click on a clip cues it, the next plays it, the next pauses it. Speeds, end actions and transitions stay on the Playlists page.
+
+### Fixed
+
+- **An audio file with a cover picture is now an audio item.** An MP3, M4A or FLAC with a cover was stored as a clip that showed the cover, and could not be chosen in the Audio list. A file uploaded before must be uploaded again.
+
 ## 1.11.0 (2026-12-29)
 
 ### Changes to know before the update
