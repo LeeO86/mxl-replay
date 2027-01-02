@@ -127,6 +127,19 @@ void tagGroup(nmos::resource& resource, std::string const& group, std::string co
     }
     web::json::push_back(resource.data[U("tags")][U("urn:x-nmos:tag:grouphint/v1.0")], nmos::make_group_hint({us(group), us(role)}));
 }
+// IS-04 has no symbols for height channels: those, and the channels of a plain number, are "undefined" ones.
+std::vector<nmos::channel> sourceChannels(AudioTrack const& track)
+{
+    std::vector<nmos::channel> channels;
+    unsigned undefined = 0;
+    for (auto const& name : channelNames(track))
+    {
+        auto const plain = name.find_first_of("0123456789") == 0 || name.rfind("Lt", 0) == 0 || name.rfind("Rt", 0) == 0;
+        auto const symbol = name == "M" ? nmos::channel_symbols::M1 : plain ? nmos::channel_symbols::Undefined(++undefined) : nmos::channel_symbol{us(name)};
+        channels.push_back({us(track.format == "stereo" ? (name == "L" ? "Left" : "Right") : name), symbol});
+    }
+    return channels;
+}
 void addTags(nmos::resource& resource, std::map<std::string, std::vector<std::string>> const& tags)
 {
     if (tags.empty())
@@ -318,9 +331,9 @@ void NmosNode::start()
                         bool const enable = active.has_field(U("master_enable")) && active.at(U("master_enable")).as_bool();
                         for (auto const& channel : impl_->config.channelList)
                         {
-                            for (auto const kind : kSenderKinds)
+                            for (auto const kind : senderKeys(impl_->config.audioTracks))
                             {
-                                if (id == impl_->ids.sender(channel.index, kind))
+                                if (id == impl_->ids.sender(channel.index, kind, impl_->config.audioTracks))
                                 {
                                     impl_->engine.setSender(channel.index, kind, enable, gate.client(id));
                                     return;
@@ -355,9 +368,12 @@ void NmosNode::start()
                                     impl_->engine.setRoute(camera.index, phase, true, Route{enable, domain, flow, sender, enable ? "running" : "waiting"}, true);
                                 }
                             }
-                            if (id == impl_->ids.audioReceiver(camera.index))
+                            for (std::size_t track = 0; track < impl_->config.audioTracks.size(); ++track)
                             {
-                                impl_->engine.setRoute(camera.index, 1, false, Route{enable, domain, flow, sender, enable ? "running" : "waiting"}, true);
+                                if (id == impl_->ids.audioReceiver(camera.index, impl_->config.audioTracks[track]))
+                                {
+                                    impl_->engine.setRoute(camera.index, static_cast<int>(track) + 1, false, Route{enable, domain, flow, sender, enable ? "running" : "waiting"}, true);
+                                }
                             }
                         }
                     });
@@ -379,13 +395,17 @@ void NmosNode::start()
                     {
                         receivers.push_back(us(impl_->ids.videoReceiver(camera.index, phase)));
                     }
-                    receivers.push_back(us(impl_->ids.audioReceiver(camera.index)));
+                    for (auto const& track : impl_->config.audioTracks)
+                    {
+                        receivers.push_back(us(impl_->ids.audioReceiver(camera.index, track)));
+                    }
                 }
                 for (auto const& channel : impl_->config.channelList)
                 {
-                    senders.push_back(us(impl_->ids.videoSender(channel.index)));
-                    senders.push_back(us(impl_->ids.audioSender(channel.index)));
-                    senders.push_back(us(impl_->ids.dataSender(channel.index)));
+                    for (auto const kind : senderKeys(impl_->config.audioTracks))
+                    {
+                        senders.push_back(us(impl_->ids.sender(channel.index, kind, impl_->config.audioTracks)));
+                    }
                 }
                 auto device = nmos::make_device(us(impl_->ids.device), us(impl_->ids.node), senders, receivers, nodeModel.settings);
                 device.data[U("label")] = web::json::value::string(us(deviceLabel(impl_->config)));
@@ -424,16 +444,20 @@ void NmosNode::start()
                         nmos::insert_resource(nodeModel.node_resources, std::move(receiver));
                         nmos::insert_resource(nodeModel.connection_resources, std::move(connection));
                     }
-                    auto const audioId = impl_->ids.audioReceiver(camera.index);
-                    auto audio = nmos::make_receiver(us(audioId), us(impl_->ids.device), nmos::transports::mxl, {}, nmos::formats::audio,
-                        {nmos::media_types::audio_float32}, nodeModel.settings);
-                    audio.data[U("label")] = web::json::value::string(us(camera.label + " Audio"));
-                    tagGroup(audio, camera.label, "Audio");
-                    auto audioConnection = nmos::make_connection_mxl_receiver(us(audioId), {});
-                    audioConnection.data[U("active")][U("master_enable")] = web::json::value::boolean(false);
-                    restoreReceiver(audio, audioConnection, impl_->engine.route(camera.index, 1, false));
-                    nmos::insert_resource(nodeModel.node_resources, std::move(audio));
-                    nmos::insert_resource(nodeModel.connection_resources, std::move(audioConnection));
+                    for (std::size_t i = 0; i < impl_->config.audioTracks.size(); ++i)
+                    {
+                        auto const& track = impl_->config.audioTracks[i];
+                        auto const audioId = impl_->ids.audioReceiver(camera.index, track);
+                        auto audio = nmos::make_receiver(us(audioId), us(impl_->ids.device), nmos::transports::mxl, {}, nmos::formats::audio,
+                            {nmos::media_types::audio_float32}, nodeModel.settings);
+                        audio.data[U("label")] = web::json::value::string(us(camera.label + " " + track.label));
+                        tagGroup(audio, camera.label, track.label);
+                        auto audioConnection = nmos::make_connection_mxl_receiver(us(audioId), {});
+                        audioConnection.data[U("active")][U("master_enable")] = web::json::value::boolean(false);
+                        restoreReceiver(audio, audioConnection, impl_->engine.route(camera.index, static_cast<int>(i) + 1, false));
+                        nmos::insert_resource(nodeModel.node_resources, std::move(audio));
+                        nmos::insert_resource(nodeModel.connection_resources, std::move(audioConnection));
+                    }
                 }
                 // make_connection_mxl_sender leaves "auto" in /active. A Sender reports its real domain and
                 // flow from the start (BCP-007-03): controllers copy them into the receiver's PATCH.
@@ -470,24 +494,28 @@ void NmosNode::start()
                     nmos::insert_resource(nodeModel.node_resources, std::move(sender));
                     nmos::insert_resource(nodeModel.connection_resources, std::move(connection));
 
-                    std::vector<nmos::channel> audioChannels{{us("Left"), nmos::channel_symbols::L}, {us("Right"), nmos::channel_symbols::R}};
-                    auto audioSource = nmos::make_audio_source(us(impl_->ids.audioSource(channel.index)), us(impl_->ids.device), nmos::rational{48000, 1},
-                        audioChannels, nodeModel.settings);
-                    tagGroup(audioSource, channel.label, "Audio");
-                    nmos::insert_resource(nodeModel.node_resources, std::move(audioSource));
-                    auto audioFlow = nmos::make_raw_audio_flow(us(impl_->ids.audioFlow(channel.index)), us(impl_->ids.audioSource(channel.index)),
-                        us(impl_->ids.device), nmos::rational{48000, 1}, nmos::media_types::audio_float32, 32, nodeModel.settings);
-                    audioFlow.data[U("channel_count")] = 2;
-                    tagGroup(audioFlow, channel.label, "Audio");
-                    nmos::insert_resource(nodeModel.node_resources, std::move(audioFlow));
-                    auto audioSender = nmos::make_sender(us(impl_->ids.audioSender(channel.index)), us(impl_->ids.audioFlow(channel.index)), nmos::transports::mxl,
-                        us(impl_->ids.device), utility::string_t{}, std::vector<utility::string_t>{}, nodeModel.settings);
-                    tagGroup(audioSender, channel.label, "Audio");
-                    auto audioConnection = nmos::make_connection_mxl_sender(us(impl_->ids.audioSender(channel.index)), us(impl_->config.outputDomainId),
-                        us(impl_->ids.audioFlow(channel.index)));
-                    activeSender(audioSender, audioConnection, impl_->ids.audioFlow(channel.index), impl_->engine.senderEnabled(channel.index, SenderKind::Audio));
-                    nmos::insert_resource(nodeModel.node_resources, std::move(audioSender));
-                    nmos::insert_resource(nodeModel.connection_resources, std::move(audioConnection));
+                    for (std::size_t i = 0; i < impl_->config.audioTracks.size(); ++i)
+                    {
+                        auto const& track = impl_->config.audioTracks[i];
+                        auto const audioChannels = sourceChannels(track);
+                        auto audioSource = nmos::make_audio_source(us(impl_->ids.audioSource(channel.index, track)), us(impl_->ids.device), nmos::rational{48000, 1},
+                            audioChannels, nodeModel.settings);
+                        tagGroup(audioSource, channel.label, track.label);
+                        nmos::insert_resource(nodeModel.node_resources, std::move(audioSource));
+                        auto audioFlow = nmos::make_raw_audio_flow(us(impl_->ids.audioFlow(channel.index, track)), us(impl_->ids.audioSource(channel.index, track)),
+                            us(impl_->ids.device), nmos::rational{48000, 1}, nmos::media_types::audio_float32, 32, nodeModel.settings);
+                        audioFlow.data[U("channel_count")] = track.channels;
+                        tagGroup(audioFlow, channel.label, track.label);
+                        nmos::insert_resource(nodeModel.node_resources, std::move(audioFlow));
+                        auto audioSender = nmos::make_sender(us(impl_->ids.audioSender(channel.index, track)), us(impl_->ids.audioFlow(channel.index, track)), nmos::transports::mxl,
+                            us(impl_->ids.device), utility::string_t{}, std::vector<utility::string_t>{}, nodeModel.settings);
+                        tagGroup(audioSender, channel.label, track.label);
+                        auto audioConnection = nmos::make_connection_mxl_sender(us(impl_->ids.audioSender(channel.index, track)), us(impl_->config.outputDomainId),
+                            us(impl_->ids.audioFlow(channel.index, track)));
+                        activeSender(audioSender, audioConnection, impl_->ids.audioFlow(channel.index, track), impl_->engine.senderEnabled(channel.index, {SenderKind::Audio, static_cast<int>(i)}));
+                        nmos::insert_resource(nodeModel.node_resources, std::move(audioSender));
+                        nmos::insert_resource(nodeModel.connection_resources, std::move(audioConnection));
+                    }
 
                     // An interlaced video's ANC runs at the field rate (shared MXL interlaced convention).
                     nmos::rational const ancRate{impl_->config.format.rateNum * (impl_->config.format.interlaced ? 2 : 1), impl_->config.format.rateDen};

@@ -144,7 +144,8 @@ struct MxlBridge::Impl
     struct Output
     {
         int channel = 0;
-        SenderKind kind = SenderKind::Video;
+        SenderKey kind;
+        std::string name; // senderName()
         std::string flowId;
         std::string definition;
         std::string options;
@@ -152,11 +153,14 @@ struct MxlBridge::Impl
         mxlFlowWriter writer = nullptr;
         bool failed = false; // the last try to open it (the sender thread, and start())
     };
-    std::vector<std::unique_ptr<Output>> outputs; // kSenderKinds per channel, in that order
+    std::vector<std::unique_ptr<Output>> outputs; // perChannel for each channel, in the order of senderKeys()
+    std::size_t perChannel = 3;
 
-    [[nodiscard]] Output& output(int channel, SenderKind kind)
+    [[nodiscard]] bool has(int channel) const { return channel >= 1 && static_cast<std::size_t>(channel) * perChannel <= outputs.size(); }
+    [[nodiscard]] Output& output(int channel, SenderKey sender)
     {
-        return *outputs[static_cast<std::size_t>(channel - 1) * kSenderKinds.size() + static_cast<std::size_t>(kind)];
+        auto const place = sender.kind == SenderKind::Video ? 0 : sender.kind == SenderKind::Data ? perChannel - 1 : 1 + static_cast<std::size_t>(sender.track);
+        return *outputs[static_cast<std::size_t>(channel - 1) * perChannel + place];
     }
     void open(Output& output)
     {
@@ -165,7 +169,7 @@ struct MxlBridge::Impl
         bool const ok = mxlCreateFlowWriter(instance, output.definition.c_str(), output.options.c_str(), &writer, nullptr, &created) == MXL_STATUS_OK && writer != nullptr;
         if (!ok && !output.failed)
         {
-            logError("mxl_output_flow_failed", {{"channel", std::to_string(output.channel)}, {"sender", senderKindName(output.kind)}, {"flow", output.flowId}});
+            logError("mxl_output_flow_failed", {{"channel", std::to_string(output.channel)}, {"sender", output.name}, {"flow", output.flowId}});
         }
         output.failed = !ok;
         std::lock_guard lock{output.mutex};
@@ -232,12 +236,14 @@ void MxlBridge::start()
     auto const& ids = engine_.ids();
     mxlRational const rate{cfg.format.rateNum, cfg.format.rateDen};
     (void)rate;
+    impl_->perChannel = senderKeys(cfg.audioTracks).size();
     for (auto const& channel : cfg.channelList)
     {
-        auto add = [&](SenderKind kind, std::string const& flowId, std::string definition, std::string options) {
+        auto add = [&](SenderKey kind, std::string const& flowId, std::string definition, std::string options) {
             auto output = std::make_unique<Impl::Output>();
             output->channel = channel.index;
             output->kind = kind;
+            output->name = senderName(kind, cfg.audioTracks);
             output->flowId = flowId;
             output->definition = std::move(definition);
             output->options = std::move(options);
@@ -260,12 +266,18 @@ void MxlBridge::start()
                         std::to_string(cfg.format.height) + ",\"bit_depth\":10},{\"name\":\"Cr\",\"width\":" + std::to_string(cfg.format.width / 2) +
                         ",\"height\":" + std::to_string(cfg.format.height) + ",\"bit_depth\":10}]}";
         add(SenderKind::Video, ids.videoFlow(channel.index, cfg.format.token()), std::move(videoDef), "{}");
-        auto audioDef = std::string("{\"id\":\"") + ids.audioFlow(channel.index) + "\",\"format\":\"urn:x-nmos:format:audio\",\"label\":\"" + channel.label +
-                        "\",\"tags\":{\"urn:x-nmos:tag:grouphint/v1.0\":[\"" + channel.label +
-                        ":Audio\"]},\"media_type\":\"audio/float32\",\"sample_rate\":{\"numerator\":48000,\"denominator\":1},\"channel_count\":2,\"bit_depth\":32}";
         // One commit per frame: the hint is the smallest one (1601 of 1601 and 1602 samples at 29.97), so no reader waits longer.
         auto const commit = 48000LL * cfg.format.rateDen / cfg.format.rateNum;
-        add(SenderKind::Audio, ids.audioFlow(channel.index), std::move(audioDef), "{\"maxCommitBatchSizeHint\":" + std::to_string(commit) + "}");
+        for (std::size_t i = 0; i < cfg.audioTracks.size(); ++i)
+        {
+            auto const& track = cfg.audioTracks[i];
+            auto const trackLabel = jsonEscape(track.label);
+            auto audioDef = std::string("{\"id\":\"") + ids.audioFlow(channel.index, track) + "\",\"format\":\"urn:x-nmos:format:audio\",\"label\":\"" + channel.label +
+                            (cfg.audioTracks.size() > 1 ? " " + trackLabel : std::string{}) + "\",\"tags\":{\"urn:x-nmos:tag:grouphint/v1.0\":[\"" + channel.label + ":" +
+                            trackLabel + "\"]},\"media_type\":\"audio/float32\",\"sample_rate\":{\"numerator\":48000,\"denominator\":1},\"channel_count\":" +
+                            std::to_string(track.channels) + ",\"bit_depth\":32}";
+            add({SenderKind::Audio, static_cast<int>(i)}, ids.audioFlow(channel.index, track), std::move(audioDef), "{\"maxCommitBatchSizeHint\":" + std::to_string(commit) + "}");
+        }
         // An interlaced video's ANC runs at the field rate (MXL does not double a data flow).
         auto ancDef = std::string("{\"id\":\"") + ids.dataFlow(channel.index, cfg.format.token()) + "\",\"format\":\"urn:x-nmos:format:data\",\"label\":\"" +
                       channel.label + "\",\"tags\":{\"urn:x-nmos:tag:grouphint/v1.0\":[\"" + channel.label +
@@ -371,7 +383,7 @@ void MxlBridge::publish(int channel, RenderedFrame const& frame, std::uint64_t t
     (void)frame;
     (void)taiNs;
 #else
-    if (!active_ || channel < 1 || channel > static_cast<int>(impl_->outputs.size() / kSenderKinds.size()))
+    if (!active_ || !impl_->has(channel))
     {
         return;
     }
@@ -449,39 +461,47 @@ void MxlBridge::publishAudio(int channel, std::vector<float> const& audio, std::
     (void)audio;
     (void)taiNs;
 #else
-    if (!active_ || channel < 1 || channel > static_cast<int>(impl_->outputs.size() / kSenderKinds.size()))
+    if (!active_ || !impl_->has(channel))
     {
         return;
     }
     auto const& cfg = engine_.config();
     mxlRational const rate{cfg.format.rateNum, cfg.format.rateDen};
     auto const index = mxlTimestampToIndex(&rate, taiNs);
-    auto& output = impl_->output(channel, SenderKind::Audio);
-    std::lock_guard lock{output.mutex};
-    if (output.writer != nullptr && !audio.empty())
+    auto const bus = static_cast<std::size_t>(busChannels(cfg.audioTracks));
+    // The frame's samples [first, end) at 48 kHz, addressed by their end index.
+    auto const first = audioSamplesUntil(index, cfg.format.rateNum, cfg.format.rateDen, 48000);
+    auto const end = audioSamplesUntil(index + 1, cfg.format.rateNum, cfg.format.rateDen, 48000);
+    auto const count = std::min(static_cast<std::size_t>(end - first), audio.size() / bus);
+    if (count == 0)
     {
-        // The frame's samples [first, end) at 48 kHz, addressed by their end index; each
-        // channel has its own ring (`stride` apart), possibly wrapped into two fragments.
-        auto const first = audioSamplesUntil(index, cfg.format.rateNum, cfg.format.rateDen, 48000);
-        auto const end = audioSamplesUntil(index + 1, cfg.format.rateNum, cfg.format.rateDen, 48000);
-        auto const count = std::min(static_cast<std::size_t>(end - first), audio.size() / 2);
+        return;
+    }
+    for (std::size_t t = 0; t < cfg.audioTracks.size(); ++t)
+    {
+        auto const& track = cfg.audioTracks[t];
+        auto& output = impl_->output(channel, {SenderKind::Audio, static_cast<int>(t)});
+        std::lock_guard lock{output.mutex};
         mxlMutableWrappedMultiBufferSlice slices{};
-        if (count > 0 && mxlFlowWriterOpenSamples(output.writer, first + count, count, &slices) == MXL_STATUS_OK)
+        if (output.writer == nullptr || mxlFlowWriterOpenSamples(output.writer, first + count, count, &slices) != MXL_STATUS_OK)
         {
-            for (std::size_t channel = 0; channel < slices.count && channel < 2; ++channel)
+            continue;
+        }
+        // Each channel has its own ring (`stride` apart), possibly wrapped into two fragments.
+        for (std::size_t item = 0; item < slices.count && item < static_cast<std::size_t>(track.channels); ++item)
+        {
+            auto const from = static_cast<std::size_t>(track.first) + item;
+            std::size_t sample = 0;
+            for (auto const& fragment : slices.base.fragments)
             {
-                std::size_t sample = 0;
-                for (auto const& fragment : slices.base.fragments)
+                auto* out = reinterpret_cast<float*>(static_cast<std::uint8_t*>(fragment.pointer) + item * slices.stride);
+                for (std::size_t i = 0; i < fragment.size / sizeof(float) && sample < count; ++i, ++sample)
                 {
-                    auto* out = reinterpret_cast<float*>(static_cast<std::uint8_t*>(fragment.pointer) + channel * slices.stride);
-                    for (std::size_t i = 0; i < fragment.size / sizeof(float) && sample < count; ++i, ++sample)
-                    {
-                        out[i] = audio[sample * 2 + channel];
-                    }
+                    out[i] = audio[sample * bus + from];
                 }
             }
-            mxlFlowWriterCommitSamples(output.writer);
         }
+        mxlFlowWriterCommitSamples(output.writer);
     }
 #endif
 }
@@ -609,141 +629,191 @@ void MxlBridge::readInput(int camera, int phase)
         open.signalNs = mxlGetTime();
         return true;
     };
-    // Phase 1 also reads the camera's audio: the samples of each video grain's frame time are
-    // stored with that frame (SPECIFICATION.md §4.2), as interleaved stereo (mono doubled).
+    Refused refusedVideo;
+    // Phase 1 also reads the camera's audio: the samples of each video grain's frame time are stored with that
+    // frame (SPECIFICATION.md §4.2), the channels of all tracks interleaved (media/tracks.hpp).
     bool const withAudio = phase == 1 && camera >= 1 && camera <= static_cast<int>(cfg.cameras.size()) &&
                            cfg.cameras[static_cast<std::size_t>(camera - 1)].audio;
-    Input audio;
-    Refused refusedAudio, refusedVideo;
-    std::string audioState;
-    // A writer may commit a frame's audio a little after its video: wait up to one frame for
-    // it. After three misses in a row, wait once every 50 frames only, so a stalled audio flow
-    // costs the video at most one frame per 50.
-    std::uint64_t audioMisses = 0;
-    auto const audioWaitNs = static_cast<std::uint64_t>(framePeriodNs(cfg.format.rateNum, cfg.format.rateDen));
-    // Why the last audio read gave no samples: "" (it did), "off" (not routed, or not 48 kHz),
-    // "flow_missing" or "no_samples".
-    std::string audioProblem;
-    // An audio flow that is not 48 kHz: its route and when it was checked. It is checked again once a second.
-    std::string audioRefused;
-    std::uint64_t audioRefusedAtNs = 0;
-    auto audioRoute = [&](Route const& route, std::string const& state) {
-        if (state != audioState)
-        {
-            // The route changed meanwhile (an IS-05 activation): forget the state, set it on the new route next time.
-            audioState = engine_.setRouteState(camera, 1, false, route, state) ? state : std::string{};
-        }
+    auto const period = framePeriodNs(cfg.format.rateNum, cfg.format.rateDen);
+    struct TrackInput
+    {
+        int number = 1; // the track's `phase` in Engine::route
+        AudioTrack track;
+        Input input;
+        Refused refused;
+        std::string state;
+        // A writer may commit a frame's audio a little after its video: wait up to one frame for it (all tracks
+        // together). After three misses in a row, wait once every 50 frames only, so a stalled audio flow costs the
+        // video at most one frame per 50.
+        std::uint64_t misses = 0;
+        // Why the last read gave no samples: "" (it did), "off" (not routed, or not 48 kHz), "flow_missing" or "no_samples".
+        std::string problem = "off";
+        // A flow that is not 48 kHz: its route and when it was checked. It is checked again once a second.
+        std::string unsupported;
+        std::uint64_t unsupportedAtNs = 0;
+        AudioWatch watch;
     };
-    auto readAudio = [&](std::uint64_t index) -> std::vector<float> {
-        auto const route = engine_.route(camera, 1, false);
-        audioProblem = "off";
+    std::vector<TrackInput> tracks(withAudio ? cfg.audioTracks.size() : 0);
+    for (std::size_t i = 0; i < tracks.size(); ++i)
+    {
+        tracks[i].number = static_cast<int>(i) + 1;
+        tracks[i].track = cfg.audioTracks[i];
+        tracks[i].watch.limit = static_cast<std::uint64_t>(std::ceil(cfg.inputStallS * 1e9 / static_cast<double>(period)));
+    }
+    auto const bus = static_cast<std::size_t>(busChannels(cfg.audioTracks));
+    auto trackFields = [&](TrackInput const& track) {
+        LogFields fields{{"camera", std::to_string(camera)}};
+        if (tracks.size() > 1)
+        {
+            fields.emplace_back("track", track.track.key);
+        }
+        return fields;
+    };
+    // Reads one track's samples of frame `index` into its channels of `pcm` (made when empty). Waits until `deadline` at most.
+    auto readTrack = [&](TrackInput& track, std::uint64_t index, std::uint64_t deadline, std::vector<float>& pcm) {
+        auto& audio = track.input;
+        auto const route = engine_.route(camera, track.number, false);
+        auto setState = [&](std::string const& state) {
+            if (state != track.state)
+            {
+                // The route changed meanwhile (an IS-05 activation): forget the state, set it on the new route next time.
+                track.state = engine_.setRouteState(camera, track.number, false, route, state) ? state : std::string{};
+            }
+        };
+        track.problem = "off";
         if (!route.active || route.flowId.empty() || route.domainId.empty())
         {
             close(audio, false);
-            audioState.clear();
-            audioMisses = 0;
-            audioRefused.clear();
-            return {};
+            track.state.clear();
+            track.misses = 0;
+            track.unsupported.clear();
+            return;
         }
         auto const flowKey = route.domainId + "/" + route.flowId;
-        if (flowKey == audioRefused && mxlGetTime() < audioRefusedAtNs + 1000000000ull)
+        if (flowKey == track.unsupported && mxlGetTime() < track.unsupportedAtNs + 1000000000ull)
         {
-            return {};
+            return;
         }
         auto const before = audio.path;
         bool const same = audio.domainId == route.domainId && audio.flowId == route.flowId;
-        if (!attach(audio, refusedAudio, route, false))
+        if (!attach(audio, track.refused, route, false))
         {
-            audioRoute(route, "waiting");
-            audioProblem = "flow_missing";
-            return {};
+            setState("waiting");
+            track.problem = "flow_missing";
+            return;
         }
         if (!same || audio.path != before)
         {
-            audioMisses = 0;
+            track.misses = 0;
             mxlFlowConfigInfo info{};
             if (mxlFlowReaderGetConfigInfo(audio.reader, &info) != MXL_STATUS_OK || info.common.grainRate.numerator != 48000 ||
                 info.common.grainRate.denominator != 1 || info.continuous.channelCount == 0)
             {
-                if (flowKey != audioRefused)
+                if (flowKey != track.unsupported)
                 {
-                    logWarn("mxl_audio_unsupported", {{"camera", std::to_string(camera)}, {"flow", route.flowId}, {"reason", "needs 48 kHz float32 audio"}});
+                    auto fields = trackFields(track);
+                    fields.emplace_back("flow", route.flowId);
+                    fields.emplace_back("reason", "needs 48 kHz float32 audio");
+                    logWarn("mxl_audio_unsupported", fields);
                 }
-                audioRefused = flowKey;
-                audioRefusedAtNs = mxlGetTime();
+                track.unsupported = flowKey;
+                track.unsupportedAtNs = mxlGetTime();
                 close(audio, false);
-                audioRoute(route, "unsupported");
-                return {};
+                setState("unsupported");
+                return;
             }
-            audioRefused.clear();
+            track.unsupported.clear();
         }
         auto const first = audioSamplesUntil(index, cfg.format.rateNum, cfg.format.rateDen, 48000);
         auto const end = audioSamplesUntil(index + 1, cfg.format.rateNum, cfg.format.rateDen, 48000);
         auto const count = static_cast<std::size_t>(end - first);
         // The samples of [first, end): MXL addresses `count` samples ending at `end`.
         mxlWrappedMultiBufferSlice slices{};
-        bool const wait = audioMisses < 3 || audioMisses % 50 == 0;
+        auto const now = mxlGetTime();
+        bool const wait = now < deadline && (track.misses < 3 || track.misses % 50 == 0);
         auto const status = count == 0 ? MXL_ERR_INVALID_ARG
-                            : wait     ? mxlFlowReaderGetSamples(audio.reader, end, count, audioWaitNs, &slices)
+                            : wait     ? mxlFlowReaderGetSamples(audio.reader, end, count, deadline - now, &slices)
                                        : mxlFlowReaderGetSamplesNonBlocking(audio.reader, end, count, &slices);
         if (status != MXL_STATUS_OK || slices.count == 0)
         {
-            audioProblem = "no_samples";
-            ++audioMisses;
+            track.problem = "no_samples";
+            ++track.misses;
             if (status == MXL_ERR_FLOW_INVALID)
             {
                 // Removed or created again (its writer restarted): open it again with the next frame.
-                closeInvalid(audio, refusedAudio, false);
+                closeInvalid(audio, track.refused, false);
             }
-            return {};
+            return;
         }
-        audioMisses = 0;
+        track.misses = 0;
         audio.delivered = true;
         audio.signalNs = mxlGetTime();
-        std::vector<float> pcm(count * 2, 0.f);
-        for (std::size_t channel = 0; channel < 2; ++channel)
+        pcm.resize(count * bus, 0.f);
+        for (std::size_t channel = 0; channel < static_cast<std::size_t>(track.track.channels); ++channel)
         {
-            auto const source = std::min(channel, slices.count - 1);
+            // A mono source plays on the first two channels. Other channels the source does not have are silent.
+            auto const source = slices.count == 1 && channel == 1 ? 0 : channel;
+            if (source >= slices.count)
+            {
+                break;
+            }
+            auto const to = static_cast<std::size_t>(track.track.first) + channel;
             std::size_t sample = 0;
             for (auto const& fragment : slices.base.fragments)
             {
                 auto const* in = reinterpret_cast<float const*>(static_cast<std::uint8_t const*>(fragment.pointer) + source * slices.stride);
                 for (std::size_t i = 0; i < fragment.size / sizeof(float) && sample < count; ++i, ++sample)
                 {
-                    pcm[sample * 2 + channel] = in[i];
+                    pcm[sample * bus + to] = in[i];
                 }
             }
         }
-        audioRoute(route, "running");
-        audioProblem.clear();
-        return pcm;
+        setState("running");
+        track.problem.clear();
     };
-    // Logs once when the camera's audio stops while its video records, and again when it is back.
-    auto const period = framePeriodNs(cfg.format.rateNum, cfg.format.rateDen);
-    AudioWatch audioWatch{static_cast<std::uint64_t>(std::ceil(cfg.inputStallS * 1e9 / static_cast<double>(period)))};
     // The audio of frame `index` that was not there in time, or was skipped with its picture.
     auto missingSamples = [&](std::uint64_t index, std::uint64_t frames) {
         auto const count = audioSamplesUntil(index + frames, cfg.format.rateNum, cfg.format.rateDen, 48000) - audioSamplesUntil(index, cfg.format.rateNum, cfg.format.rateDen, 48000);
         engine_.metrics().inc("input_missing_samples_total", {{"input", std::to_string(camera)}}, static_cast<double>(count));
     };
-    auto watchAudio = [&](std::uint64_t index, bool samples) {
-        if (audioProblem == "off")
+    auto audioOpen = [&] { return std::any_of(tracks.begin(), tracks.end(), [](TrackInput const& track) { return track.input.reader != nullptr; }); };
+    // The audio of frame `index`, all tracks; empty when none has samples. Logs once when a track's audio stops while
+    // the video records, and again when it is back.
+    auto readAudio = [&](std::uint64_t index) {
+        std::vector<float> pcm;
+        auto const deadline = mxlGetTime() + static_cast<std::uint64_t>(period);
+        bool connected = false;
+        bool missing = false;
+        for (auto& track : tracks)
         {
-            audioWatch.reset();
-            return;
+            readTrack(track, index, deadline, pcm);
+            if (track.problem == "off")
+            {
+                track.watch.reset();
+                continue;
+            }
+            connected = true;
+            missing = missing || !track.problem.empty();
+            std::uint64_t gap = 0;
+            auto const change = track.watch.frame(track.problem.empty(), &gap);
+            auto fields = trackFields(track);
+            if (change == AudioWatch::Change::Stopped)
+            {
+                fields.emplace_back("reason", track.problem);
+                logWarn("recording_audio_stopped", fields);
+            }
+            else if (change == AudioWatch::Change::Resumed)
+            {
+                fields.emplace_back("gap_ms", std::to_string(gap * static_cast<std::uint64_t>(period) / 1000000));
+                logInfo("recording_audio_resumed", fields);
+            }
         }
-        engine_.metrics().inc("record_audio_missing_total", {{"camera", std::to_string(camera)}}, samples ? 0 : 1);
-        missingSamples(index, samples ? 0 : 1);
-        std::uint64_t gap = 0;
-        auto const change = audioWatch.frame(samples, &gap);
-        if (change == AudioWatch::Change::Stopped)
+        if (connected)
         {
-            logWarn("recording_audio_stopped", {{"camera", std::to_string(camera)}, {"reason", audioProblem}});
+            engine_.metrics().inc("record_audio_missing_total", {{"camera", std::to_string(camera)}}, missing ? 1 : 0);
+            missingSamples(index, missing ? 1 : 0);
         }
-        else if (change == AudioWatch::Change::Resumed)
-        {
-            logInfo("recording_audio_resumed", {{"camera", std::to_string(camera)}, {"gap_ms", std::to_string(gap * static_cast<std::uint64_t>(period) / 1000000)}});
-        }
+        return pcm;
     };
     // Logs once when the camera input stops (InputWatch) and again when it resumes.
     InputWatch watch{static_cast<std::uint64_t>(cfg.inputStallS * 1e9)};
@@ -823,8 +893,8 @@ void MxlBridge::readInput(int camera, int phase)
             mxlFlowConfigInfo info{};
             if (mxlFlowReaderGetConfigInfo(input.reader, &info) == MXL_STATUS_OK && info.common.grainRate.numerator > 0 && info.discrete.grainCount > 1)
             {
-                auto const period = framePeriodNs(static_cast<int>(info.common.grainRate.numerator), static_cast<int>(info.common.grainRate.denominator));
-                input.historyNs = (info.discrete.grainCount - 1) * static_cast<std::uint64_t>(period);
+                auto const grainNs = framePeriodNs(static_cast<int>(info.common.grainRate.numerator), static_cast<int>(info.common.grainRate.denominator));
+                input.historyNs = (info.discrete.grainCount - 1) * static_cast<std::uint64_t>(grainNs);
             }
         }
         // Stay two grains behind the current index, as before, and read every grain since the last one.
@@ -868,7 +938,7 @@ void MxlBridge::readInput(int camera, int phase)
                 if (input.wait.lateIsDrop(mxlGetTime(), input.historyNs))
                 {
                     engine_.countDropped(camera, 1);
-                    missingSamples(input.next, audio.reader != nullptr ? 1 : 0);
+                    missingSamples(input.next, audioOpen() ? 1 : 0);
                 }
                 continue;
             }
@@ -901,9 +971,7 @@ void MxlBridge::readInput(int camera, int phase)
                 if (withAudio)
                 {
                     // Taken by the next frame this phase stores, which is this grain's.
-                    auto pcm = readAudio(input.next);
-                    watchAudio(input.next, !pcm.empty());
-                    engine_.ingestAudio(camera, mxlIndexToTimestamp(&rate, input.next), std::move(pcm), 2);
+                    engine_.ingestAudio(camera, mxlIndexToTimestamp(&rate, input.next), readAudio(input.next), static_cast<int>(bus));
                 }
                 if (input.interlaced)
                 {
@@ -924,7 +992,7 @@ void MxlBridge::readInput(int camera, int phase)
             }
             else
             {
-                missingSamples(input.next, audio.reader != nullptr ? 1 : 0);
+                missingSamples(input.next, audioOpen() ? 1 : 0);
                 skip();
             }
         }
@@ -944,7 +1012,10 @@ void MxlBridge::readInput(int camera, int phase)
         }
     }
     close(input, true);
-    close(audio, false);
+    for (auto& track : tracks)
+    {
+        close(track.input, false);
+    }
 #else
     (void)engine_;
     (void)camera;

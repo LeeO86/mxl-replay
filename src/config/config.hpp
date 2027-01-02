@@ -3,6 +3,7 @@
 #include "flow/dis.hpp"
 #include "media/audio.hpp"
 #include "media/format.hpp"
+#include "media/tracks.hpp"
 #include "playout/scheduler.hpp"
 #include "playout/shotbox.hpp"
 
@@ -96,6 +97,10 @@ struct Config
     FlowModuleKind flowModule = FlowModuleKind::DisCuda;
     InterpPreset preset = InterpPreset::Balanced;
     AudioMode slowmoAudio = AudioMode::Mute;
+    // The audio tracks of every camera and every channel (REPLAY_AUDIO_TRACKS).
+    std::vector<AudioTrack> audioTracks = defaultAudioTracks();
+    // A jog or a scrub plays a short piece of sound at each new position (REPLAY_JOG_AUDIO).
+    bool jogAudio = true;
     int rampFrames = 3;
     double hfrSnap = 0.1;
     int segmentSeconds = 10;

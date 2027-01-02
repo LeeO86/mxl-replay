@@ -24,13 +24,17 @@ PreviewPlan previewPlan(Config const& cfg)
     plan.path = cfg.previewPathPrefix + "/mosaic";
     plan.publishBase = cfg.previewPublishUrl.empty() ? "rtsp://127.0.0.1:" + std::to_string(cfg.mediamtxRtspPort) : cfg.previewPublishUrl;
     plan.publishUrl = plan.publishBase + "/" + plan.path;
+    for (int channel = 1; channel <= cfg.channels; ++channel)
+    {
+        plan.monitorPaths.push_back(cfg.previewPathPrefix + "/monitor-" + std::to_string(channel));
+    }
     return plan;
 }
 
-std::string previewWhepUrl(Config const& cfg)
+std::string previewWhepUrl(Config const& cfg, std::string const& path)
 {
     auto const base = cfg.previewWhepUrl.empty() ? "http://" + cfg.nmosHostAddress + ":" + std::to_string(cfg.mediamtxWhepPort) : cfg.previewWhepUrl;
-    return base + "/" + previewPlan(cfg).path + "/whep";
+    return base + "/" + (path.empty() ? previewPlan(cfg).path : path) + "/whep";
 }
 
 std::string previewHlsUrl(Config const& cfg)
@@ -113,8 +117,13 @@ std::string previewStatusJson(Config const& cfg, PreviewStatus const& status)
         {
             out << ",\"mediamtx\":{\"running\":" << (status.mediamtxRunning ? "true" : "false") << ",\"restarts\":" << status.mediamtxRestarts << "}";
         }
-        // One stream: the mosaic.
-        out << ",\"streams\":[{\"path\":" << quote(plan.path) << ",\"state\":" << quote(status.state) << ",\"error\":" << quote(status.error) << "}]";
+        // The mosaic, and one audio monitor per channel.
+        out << ",\"streams\":[{\"path\":" << quote(plan.path) << ",\"state\":" << quote(status.state) << ",\"error\":" << quote(status.error) << "}";
+        for (auto const& monitor : status.monitors)
+        {
+            out << ",{\"path\":" << quote(monitor.path) << ",\"state\":" << quote(monitor.state) << ",\"error\":" << quote(monitor.error) << "}";
+        }
+        out << "]";
     }
     out << "}";
     return out.str();
@@ -134,6 +143,14 @@ std::string previewMapJson(Config const& cfg)
         auto const& tile = layout.tiles[i];
         out << (i > 0 ? "," : "") << "{\"id\":" << quote(tile.id) << ",\"kind\":" << quote(tile.kind) << ",\"index\":" << tile.index
             << ",\"label\":" << quote(tile.label) << ",\"x\":" << tile.x << ",\"y\":" << tile.y << ",\"w\":" << tile.w << ",\"h\":" << tile.h << "}";
+    }
+    // Where the page listens to each channel's audio monitor.
+    out << "],\"monitors\":[";
+    auto const plan = previewPlan(cfg);
+    for (std::size_t i = 0; plan.webrtc && i < plan.monitorPaths.size(); ++i)
+    {
+        out << (i > 0 ? "," : "") << "{\"channel\":" << i + 1 << ",\"path\":" << quote(plan.monitorPaths[i]) << ",\"whep\":"
+            << quote(previewWhepUrl(cfg, plan.monitorPaths[i])) << "}";
     }
     out << "]}";
     return out.str();

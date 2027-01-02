@@ -285,7 +285,7 @@ std::map<std::string, std::vector<std::string>> parseNmosTags(std::string const&
 std::vector<std::string> configKeys()
 {
     return {"HOST_ID", "REPLAY_FORMAT", "REPLAY_INPUTS", "REPLAY_CHANNELS", "REPLAY_STORAGE_DIR", "REPLAY_BUFFER_HOURS", "REPLAY_JPEG_QUALITY", "REPLAY_UPLOAD_MAX_MB",
-        "REPLAY_PROTECT_MAX_PCT", "REPLAY_FLOW_MODULE", "REPLAY_INTERP_PRESET", "REPLAY_SLOWMO_AUDIO", "REPLAY_RAMP_FRAMES", "REPLAY_HFR_SNAP",
+        "REPLAY_PROTECT_MAX_PCT", "REPLAY_FLOW_MODULE", "REPLAY_INTERP_PRESET", "REPLAY_SLOWMO_AUDIO", "REPLAY_AUDIO_TRACKS", "REPLAY_JOG_AUDIO", "REPLAY_RAMP_FRAMES", "REPLAY_HFR_SNAP",
         "REPLAY_SEGMENT_SECONDS", "REPLAY_LIVE_DELAY_FRAMES", "REPLAY_PLAY_ON_FIRST_CLICK", "REPLAY_ALLOW_CPU_INTERP", "REPLAY_STORAGE_MIN_MBPS",
         "REPLAY_INPUT_STALL_S", "REPLAY_ODIRECT", "REPLAY_SYNTHETIC", "REPLAY_STATE_DIR", "MXL_DOMAIN_SCAN_PATH", "MXL_OUTPUT_DOMAIN_DIR",
         "MXL_OUTPUT_DOMAIN_ID",
@@ -700,6 +700,18 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& envIn, std::ma
     if (!audioOk)
     {
         throw ConfigError("REPLAY_SLOWMO_AUDIO must be mute, stretch or follow");
+    }
+    try
+    {
+        cfg.audioTracks = parseAudioTracks(take(values, "REPLAY_AUDIO_TRACKS", ""));
+    }
+    catch (std::invalid_argument const& ex)
+    {
+        throw ConfigError(std::string("REPLAY_AUDIO_TRACKS: ") + ex.what());
+    }
+    if (!parseBool(take(values, "REPLAY_JOG_AUDIO", "true"), &cfg.jogAudio))
+    {
+        throw ConfigError("REPLAY_JOG_AUDIO must be true or false (also 1/0, yes/no, on/off)");
     }
     cfg.rampFrames = parseInt("REPLAY_RAMP_FRAMES", take(values, "REPLAY_RAMP_FRAMES", "3"), 0, 60);
     cfg.hfrSnap = parseDouble("REPLAY_HFR_SNAP", take(values, "REPLAY_HFR_SNAP", "0.1"), 0, 1);

@@ -211,7 +211,7 @@ std::string clipJson(ClipRef const& clip, Config const& cfg)
         << ",\"out_ns\":" << clip.outNs << ",\"in_tc\":\"" << timecode(cfg, clip.inNs) << "\",\"out_tc\":\"" << timecode(cfg, clip.outNs)
         << "\",\"speed\":" << clip.speed << ",\"motion\":\"" << jsonEscape(clip.motion) << "\",\"audio\":\"" << jsonEscape(clip.audio) << "\",\"colour\":\""
         << jsonEscape(clip.colour) << "\",\"tags\":\"" << jsonEscape(clip.tags) << "\",\"end\":\"" << endActionName(clip.end)
-        << "\",\"library\":" << (clip.library ? "true" : "false") << ",\"group\":\"" << jsonEscape(clip.groupId) << "\"}";
+        << "\",\"audio_channels\":" << clip.audioChannels << ",\"audio_map\":[" << audioMapText(clip.audioMap) << "],\"library\":" << (clip.library ? "true" : "false") << ",\"group\":\"" << jsonEscape(clip.groupId) << "\"}";
     return out.str();
 }
 
@@ -414,9 +414,15 @@ std::string nmosJson(Engine& engine)
         auto const route = engine.route(camera.index, phase, video);
         out << (first ? "" : ",") << "{\"camera\":" << camera.index << ",\"label\":\"" << jsonEscape(camera.label) << "\",\"kind\":\""
             << (video ? "video" : "audio") << "\",\"phase\":" << phase << ",\"id\":\""
-            << (video ? ids.videoReceiver(camera.index, phase) : ids.audioReceiver(camera.index)) << "\",\"active\":" << (route.active ? "true" : "false")
+            << (video ? ids.videoReceiver(camera.index, phase) : ids.audioReceiver(camera.index, cfg.audioTracks[static_cast<std::size_t>(phase - 1)])) << "\",\"active\":" << (route.active ? "true" : "false")
             << ",\"state\":\"" << jsonEscape(route.state) << "\",\"sender_id\":\"" << jsonEscape(route.senderId) << "\",\"flow_id\":\""
-            << jsonEscape(route.flowId) << "\",\"domain_id\":\"" << jsonEscape(route.domainId) << "\"}";
+            << jsonEscape(route.flowId) << "\",\"domain_id\":\"" << jsonEscape(route.domainId) << '"';
+        if (!video)
+        {
+            auto const& track = cfg.audioTracks[static_cast<std::size_t>(phase - 1)];
+            out << ",\"track\":\"" << jsonEscape(track.key) << "\",\"track_label\":\"" << jsonEscape(track.label) << '"';
+        }
+        out << '}';
         first = false;
     };
     for (auto const& camera : cfg.cameras)
@@ -425,7 +431,10 @@ std::string nmosJson(Engine& engine)
         {
             receiver(camera, phase, true);
         }
-        receiver(camera, 1, false);
+        for (std::size_t track = 1; track <= cfg.audioTracks.size(); ++track)
+        {
+            receiver(camera, static_cast<int>(track), false);
+        }
     }
     out << "],\"senders\":[";
     for (std::size_t i = 0; i < cfg.channelList.size(); ++i)
@@ -433,13 +442,20 @@ std::string nmosJson(Engine& engine)
         auto const& channel = cfg.channelList[i];
         out << (i > 0 ? "," : "") << "{\"channel\":" << channel.index << ",\"label\":\"" << jsonEscape(channel.label) << "\",\"video_sender\":\""
             << ids.videoSender(channel.index) << "\",\"video_flow\":\"" << ids.videoFlow(channel.index, cfg.format.token()) << "\",\"audio_sender\":\""
-            << ids.audioSender(channel.index) << "\",\"audio_flow\":\"" << ids.audioFlow(channel.index) << "\",\"data_sender\":\""
+            << ids.audioSender(channel.index, cfg.audioTracks.front()) << "\",\"audio_flow\":\"" << ids.audioFlow(channel.index, cfg.audioTracks.front()) << "\",\"data_sender\":\""
             << ids.dataSender(channel.index) << "\",\"data_flow\":\"" << ids.dataFlow(channel.index, cfg.format.token()) << '"';
-        for (auto const kind : kSenderKinds)
+        // `audio_…` is the first track; `audio` lists all.
+        out << ",\"video_enabled\":" << (engine.senderEnabled(channel.index, SenderKind::Video) ? "true" : "false") << ",\"audio_enabled\":"
+            << (engine.senderEnabled(channel.index, SenderKind::Audio) ? "true" : "false") << ",\"data_enabled\":"
+            << (engine.senderEnabled(channel.index, SenderKind::Data) ? "true" : "false") << ",\"audio\":[";
+        for (std::size_t t = 0; t < cfg.audioTracks.size(); ++t)
         {
-            out << ",\"" << senderKindName(kind) << "_enabled\":" << (engine.senderEnabled(channel.index, kind) ? "true" : "false");
+            auto const& track = cfg.audioTracks[t];
+            out << (t > 0 ? "," : "") << "{\"track\":\"" << jsonEscape(track.key) << "\",\"label\":\"" << jsonEscape(track.label) << "\",\"sender\":\""
+                << ids.audioSender(channel.index, track) << "\",\"flow\":\"" << ids.audioFlow(channel.index, track) << "\",\"enabled\":"
+                << (engine.senderEnabled(channel.index, {SenderKind::Audio, static_cast<int>(t)}) ? "true" : "false") << '}';
         }
-        out << '}';
+        out << "]}";
     }
     out << "],\"domain_id\":\"" << jsonEscape(cfg.outputDomainId) << "\"}";
     return out.str();
@@ -615,6 +631,19 @@ HttpResponse channelCommand(Engine& engine, int channel, std::string const& acti
             return error(problem == "unknown playlist" ? 404 : 500, problem);
         }
     }
+    else if (action == "monitor")
+    {
+        // What this channel's audio monitor plays: camera 0 (the default) is the channel's own output.
+        std::int64_t camera = 0;
+        std::string track = engine.config().audioTracks.front().key;
+        fields.integer("camera", camera);
+        fields.string("track", track);
+        std::string problem = fields.error();
+        if (!problem.empty() || !engine.selectMonitor(channel, static_cast<int>(camera), track, problem))
+        {
+            return error(problem.rfind("listening", 0) == 0 ? 409 : 400, problem);
+        }
+    }
     else if (action == "play-on-tally")
     {
         bool enable = false;
@@ -685,6 +714,10 @@ HttpResponse patchClip(Engine& engine, std::string const& id, Json const& body)
         {
             fields.invalid("end", "freeze, black, loop, next or return-to-live");
         }
+    }
+    if (auto const* map = body.get("audio_map"); map != nullptr && !readAudioMap(*map, clip.audioMap))
+    {
+        fields.invalid("audio_map", "a list of channels of the file, from 0, or -1 for silence");
     }
     if (!fields.error().empty())
     {
@@ -778,6 +811,17 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
                             ? std::string("<!doctype html><title>MXL Replay</title><h1>MXL Replay</h1><p>API at /api/v1/status</p>")
                             : indexHtml;
         return response;
+    }
+    if (path == "/api/v1/jog-audio" && method == "POST")
+    {
+        Json body;
+        bool enable = false;
+        if (!parseJson(request.body, body) || !Fields(body).boolean("enable", enable))
+        {
+            return error(400, "enable must be true or false");
+        }
+        std::string problem;
+        return engine.setJogAudio(enable, problem) ? json(200, engine.statusJson()) : error(500, problem);
     }
     if (path == "/api/v1/preview/map" && method == "GET")
     {

@@ -14,6 +14,7 @@ struct StoredFrame
     std::uint64_t taiNs = 0;
     std::vector<std::uint8_t> jpeg;
     std::vector<float> audio;
+    int audioChannels = 2; // 1 to 16, interleaved
     bool protect = false;
 };
 
@@ -57,7 +58,7 @@ public:
     [[nodiscard]] std::optional<StoredFrame> findAtOrBefore(std::uint64_t taiNs) const;
     [[nodiscard]] std::optional<StoredFrame> findAfter(std::uint64_t taiNs) const;
     // The audio of the nearest frame, without reading its JPEG.
-    [[nodiscard]] std::vector<float> findNearestAudio(std::uint64_t taiNs) const;
+    [[nodiscard]] std::vector<float> findNearestAudio(std::uint64_t taiNs, int* channels = nullptr) const;
     // Reads the frames from `fromNs` to `toNs` (both included) from their segments and drops the bytes: the
     // page cache then has them, and their segments are open, so a reader of those frames later does not
     // wait for the disk. Blocks for the reads (a loader thread calls it). Returns the bytes read.

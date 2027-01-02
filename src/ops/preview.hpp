@@ -2,6 +2,7 @@
 
 #include "config/config.hpp"
 #include "media/mosaic.hpp"
+#include "ops/monitor.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -24,12 +25,14 @@ struct PreviewPlan
     std::string publishBase;
     // <publishBase>/<path>.
     std::string publishUrl;
+    // The audio monitor of each channel, <PREVIEW_PATH_PREFIX>/monitor-<n> (1.12.0).
+    std::vector<std::string> monitorPaths;
 };
 [[nodiscard]] PreviewPlan previewPlan(Config const& cfg);
 
 // <PREVIEW_WHEP_URL>/<path>/whep and <PREVIEW_HLS_URL>/<path>/index.m3u8, or the own MediaMTX on
 // NMOS_HOST_ADDRESS when the setting is empty (the page then puts in its own host name).
-[[nodiscard]] std::string previewWhepUrl(Config const& cfg);
+[[nodiscard]] std::string previewWhepUrl(Config const& cfg, std::string const& path = {}); // `path`: the mosaic when empty
 [[nodiscard]] std::string previewHlsUrl(Config const& cfg);
 
 // Tile `channels + camera - 1` is camera `camera`, tile `channel - 1` channel `channel`.
@@ -57,6 +60,7 @@ struct PreviewStatus
     // The built-in MediaMTX (own mode).
     bool mediamtxRunning = false;
     std::uint64_t mediamtxRestarts = 0;
+    std::vector<MonitorStatus> monitors; // one per channel
 };
 
 // The "preview" object of /statusz.

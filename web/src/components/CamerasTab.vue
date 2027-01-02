@@ -47,7 +47,12 @@ function recordPill(cam) {
           <Pill v-for="(route, i) in cam.video_states" :key="i" :text="`${cam.phases > 1 ? `phase ${i + 1}: ` : ''}${routeText(route)}`" :kind="routeKind(route)" />
         </dd>
         <dt>Audio input</dt>
-        <dd><Pill :text="cam.audio_record ? routeText(cam.audio_state) : 'not recorded'" :kind="cam.audio_record ? routeKind(cam.audio_state) : 'neutral'" /></dd>
+        <dd>
+          <Pill v-if="!cam.audio_record" text="not recorded" kind="neutral" />
+          <template v-else>
+            <Pill v-for="(t, i) in s.audio_tracks" :key="t.key" :text="`${s.audio_tracks.length > 1 ? `${t.label}: ` : ''}${routeText(cam.audio_states[i])}`" :kind="routeKind(cam.audio_states[i])" />
+          </template>
+        </dd>
         <dt>Buffer</dt>
         <dd>keeps {{ fmtSeconds(cam.buffer_hours * 3600) }}, holds {{ cam.newest_ns ? fmtNs(cam.newest_ns - cam.oldest_ns) : "nothing yet" }}</dd>
         <dt>Frames stored</dt>

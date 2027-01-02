@@ -25,7 +25,8 @@ namespace replay
 namespace
 {
 // Segment file: "MXLR", version 1, then records {u64 TAI ns, u32 JPEG bytes,
-// u32 audio samples, JPEG, float audio}. The 1.0.x writer used the same layout.
+// u32 audio samples, JPEG, float audio}. The 1.0.x writer used the same layout. The top byte of
+// the audio samples is the channel count (1.12.0), 0 for stereo: a stereo record is as before.
 constexpr char kMagic[4] = {'M', 'X', 'L', 'R'};
 constexpr std::uint32_t kVersion = 1;
 constexpr std::uint64_t kFileHeaderBytes = 8;
@@ -41,6 +42,7 @@ struct Entry
     std::uint32_t segment = 0;
     std::uint32_t jpegBytes = 0;
     std::uint32_t audioSamples = 0;
+    std::uint32_t audioChannels = 2;
     bool protect = false;
 };
 
@@ -353,6 +355,7 @@ struct FrameRing::Impl
         frame.taiNs = copy.taiNs;
         frame.protect = copy.protect;
         frame.audio.resize(copy.audioSamples);
+        frame.audioChannels = static_cast<int>(copy.audioChannels);
         auto const data = copy.offset + kRecordHeaderBytes;
         bool ok = readAll(fd, frame.audio.data(), frame.audio.size() * sizeof(float), data + copy.jpegBytes);
         if (ok && withJpeg)
@@ -434,9 +437,11 @@ struct FrameRing::Impl
             std::memcpy(&entry.taiNs, record, 8);
             std::memcpy(&entry.jpegBytes, record + 8, 4);
             std::memcpy(&entry.audioSamples, record + 12, 4);
+            entry.audioChannels = entry.audioSamples >> 24 != 0 ? entry.audioSamples >> 24 : 2;
+            entry.audioSamples &= 0xFFFFFFu;
             auto const end = offset + kRecordHeaderBytes + payload(entry);
             // A record cut off by a crash or a full disk ends the segment.
-            if (entry.jpegBytes > kMaxJpegBytes || entry.audioSamples > kMaxAudioSamples || end > size)
+            if (entry.jpegBytes > kMaxJpegBytes || entry.audioSamples > kMaxAudioSamples || entry.audioChannels > 16 || end > size)
             {
                 break;
             }
@@ -651,7 +656,9 @@ bool FrameRing::push(StoredFrame frame)
     unsigned char record[kRecordHeaderBytes];
     std::memcpy(record, &entry.taiNs, 8);
     std::memcpy(record + 8, &entry.jpegBytes, 4);
-    std::memcpy(record + 12, &entry.audioSamples, 4);
+    entry.audioChannels = static_cast<std::uint32_t>(std::max(1, frame.audioChannels));
+    std::uint32_t const samples = entry.audioSamples | (entry.audioChannels == 2 ? 0 : entry.audioChannels << 24);
+    std::memcpy(record + 12, &samples, 4);
     bool const ok = writeAll(fd, record, sizeof(record)) && writeAll(fd, frame.jpeg.data(), frame.jpeg.size()) &&
                     writeAll(fd, frame.audio.data(), frame.audio.size() * sizeof(float));
     int const error = ok ? 0 : errno;
@@ -864,7 +871,7 @@ bool FrameRing::waitFor(std::uint64_t taiNs, std::chrono::nanoseconds timeout) c
     return d.stored.wait_for(lock, timeout, [&] { return !d.index.empty() && d.index.back().taiNs >= taiNs; });
 }
 
-std::vector<float> FrameRing::findNearestAudio(std::uint64_t taiNs) const
+std::vector<float> FrameRing::findNearestAudio(std::uint64_t taiNs, int* channels) const
 {
     StorageWait const waiting;
     auto const& d = *impl_;
@@ -875,6 +882,10 @@ std::vector<float> FrameRing::findNearestAudio(std::uint64_t taiNs) const
         return {};
     }
     auto frame = d.load(*it, lock, false);
+    if (frame && channels != nullptr)
+    {
+        *channels = frame->audioChannels;
+    }
     return frame ? std::move(frame->audio) : std::vector<float>{};
 }
 

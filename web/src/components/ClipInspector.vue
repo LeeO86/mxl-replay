@@ -2,6 +2,7 @@
 // Clip inspector (SPECIFICATION.md §8.2): IN and OUT frame by frame, speed, modes, end action,
 // name, colour and tags. The replay puts a new IN or OUT on the nearest recorded frame.
 import { computed, reactive, ref, watch } from "vue";
+import AudioMap from "./AudioMap.vue";
 import ColourPicker from "./ColourPicker.vue";
 import Segmented from "./Segmented.vue";
 import { api, AUDIO_MODES, END_ACTIONS, fmtNs, fmtSpeed, MOTION_MODES, SPEED_PRESETS } from "../api.js";
@@ -14,7 +15,13 @@ const dialog = ref(null);
 const message = ref("");
 const conflict = ref(""); // 409: a longer clip at the protection cap
 const busy = ref(false);
-const draft = reactive({ name: "", inFrames: 0, outFrames: 0, speed: 100, motion: "", audio: "", end: "", colour: "", tags: "" });
+const draft = reactive({ name: "", inFrames: 0, outFrames: 0, speed: 100, motion: "", audio: "", end: "", colour: "", tags: "", audioMap: [] });
+
+// One entry per output channel; an empty map plays the file's channels in order.
+function fullMap(c) {
+  const size = (state.status?.audio_tracks || []).reduce((n, t) => n + t.channels.length, 0);
+  return Array.from({ length: size }, (_, i) => (c.audio_map?.length ? (c.audio_map[i] ?? -1) : i < c.audio_channels ? i : -1));
+}
 
 watch(
   () => props.clip?.id,
@@ -34,6 +41,7 @@ watch(
       end: c.end,
       colour: c.colour,
       tags: c.tags,
+      audioMap: fullMap(c),
     });
     message.value = "";
     conflict.value = "";
@@ -41,6 +49,8 @@ watch(
   },
 );
 
+// An upload in a layout that is more than one stereo track: its channels can be assigned.
+const mappable = computed(() => props.clip?.camera === 0 && state.status?.audio_tracks?.length && !(state.status.audio_tracks.length === 1 && state.status.audio_tracks[0].channels.length === 2));
 const period = computed(() => framePeriod(props.clip?.camera));
 const framesPerSecond = computed(() => Math.round(1e9 / period.value));
 const newIn = computed(() => props.clip.in_ns + draft.inFrames * period.value);
@@ -70,6 +80,7 @@ async function save(force = false) {
   if (draft.speed !== Math.round(c.speed * 100)) body.speed = draft.speed / 100;
   for (const key of ["motion", "audio", "end", "tags"]) if (draft[key] !== c[key]) body[key] = draft[key];
   // "Camera colour" stores the camera's colour itself.
+  if (mappable.value && draft.audioMap.join() !== fullMap(c).join()) body.audio_map = [...draft.audioMap];
   const colour = draft.colour || cameraColour(c.camera);
   if (colour !== c.colour) body.colour = colour;
   if (!Object.keys(body).filter((k) => k !== "force").length) {
@@ -142,6 +153,10 @@ async function save(force = false) {
           <select id="insp-end" v-model="draft.end"><option v-for="m in END_ACTIONS" :key="m.value" :value="m.value">{{ m.label }}</option></select>
         </div>
       </div>
+      <template v-if="mappable">
+        <label>Audio tracks <span class="muted">(the file has {{ clip.audio_channels }} {{ clip.audio_channels === 1 ? "channel" : "channels" }}; choose which one plays where)</span></label>
+        <AudioMap v-model="draft.audioMap" :channels="clip.audio_channels" />
+      </template>
       <label>Colour</label>
       <ColourPicker v-model="draft.colour" :camera-colour="cameraColour(clip.camera)" />
       <label for="insp-tags">Tags</label>

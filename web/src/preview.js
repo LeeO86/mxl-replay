@@ -12,7 +12,7 @@ const RETRY_MS = 2000;
 let started = false;
 
 // The own MediaMTX is announced on the replay's address; the page may know the host by another name.
-function pageUrl(url, isPublic) {
+export function pageUrl(url, isPublic) {
   if (isPublic) return url;
   try {
     const parsed = new URL(url);
@@ -23,20 +23,17 @@ function pageUrl(url, isPublic) {
   }
 }
 
-async function connect() {
-  let pc = null;
-  let done = false;
-  const again = () => {
-    if (done) return;
-    done = true;
-    pc?.close();
-    preview.connected = false;
-    setTimeout(connect, RETRY_MS);
-  };
+/** The preview map, read once. */
+export async function loadMap() {
+  if (!preview.map) preview.map = await api.get("/api/v1/preview/map");
+  return preview.map;
+}
+
+/** A receiving WHEP session for one "video" or "audio" track. Throws when it cannot start. */
+export async function whep(url, kind) {
+  const pc = new RTCPeerConnection();
   try {
-    if (!preview.map) preview.map = await api.get("/api/v1/preview/map");
-    pc = new RTCPeerConnection();
-    pc.addTransceiver("video", { direction: "recvonly" });
+    pc.addTransceiver(kind, { direction: "recvonly" });
     const stream = new MediaStream();
     pc.ontrack = (event) => stream.addTrack(event.track);
     await pc.setLocalDescription(await pc.createOffer());
@@ -51,18 +48,37 @@ async function connect() {
         }
       });
     });
-    const response = await fetch(pageUrl(preview.map.whep, preview.map.public?.whep), {
-      method: "POST",
-      headers: { "Content-Type": "application/sdp" },
-      body: pc.localDescription.sdp,
-    });
+    const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/sdp" }, body: pc.localDescription.sdp });
     if (!response.ok) throw new Error(`WHEP ${response.status}`);
     await pc.setRemoteDescription({ type: "answer", sdp: await response.text() });
-    pc.onconnectionstatechange = () => {
+    return { pc, stream };
+  } catch (e) {
+    pc.close();
+    throw e;
+  }
+}
+
+async function connect() {
+  let pc = null;
+  let done = false;
+  const again = () => {
+    if (done) return;
+    done = true;
+    pc?.close();
+    preview.connected = false;
+    setTimeout(connect, RETRY_MS);
+  };
+  try {
+    const map = await loadMap();
+    const session = await whep(pageUrl(map.whep, map.public?.whep), "video");
+    pc = session.pc;
+    const onState = () => {
       preview.connected = pc.connectionState === "connected";
       if (["failed", "disconnected", "closed"].includes(pc.connectionState)) again();
     };
-    preview.stream = stream;
+    pc.onconnectionstatechange = onState;
+    onState();
+    preview.stream = session.stream;
   } catch {
     again();
   }

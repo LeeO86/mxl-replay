@@ -1,4 +1,4 @@
-// Test source: writes one v210 video flow (and optionally a stereo float32 audio flow) on the TAI grid.
+// Test source: writes one v210 video flow (and optionally a float32 audio flow, stereo by default) on the TAI grid.
 #include <mxl/flow.h>
 #include <mxl/mxl.h>
 #include <mxl/time.h>
@@ -56,8 +56,9 @@ int main(int argc, char** argv)
     if (domain.empty() || flow.empty())
     {
         std::cerr << "usage: mxl-replay-flow-writer --domain DIR --flow UUID [--width W --height H --rate N --den D --y Y --y2 Y --interlace tff|bff\n"
-                     "       --counter 1 --audio-flow UUID --audio-rate HZ --audio-percent N --invalid-every N --valid-grains N]\n"
+                     "       --counter 1 --audio-flow UUID --audio-rate HZ --audio-percent N --audio-channels N --invalid-every N --valid-grains N]\n"
                      "--y left half, --y2 right half. --counter 1: luma follows the frame number k, 200 + 16 * (k % 20), the bottom field 400 more.\n"
+                     "--audio-channels N: channel c (from 1) has c times the level; without it two channels have the same level.\n"
                      "--valid-grains N: only invalid grains after the first N.\n";
         return 2;
     }
@@ -70,6 +71,7 @@ int main(int argc, char** argv)
     int const y2 = number("--y2", y);
     int const audioRate = number("--audio-rate", 48000);
     float const audioLevel = static_cast<float>(number("--audio-percent", 25)) / 100.0F;
+    int const audioChannels = number("--audio-channels", 0);
     int const invalidEvery = number("--invalid-every", 0);
     int const validGrains = number("--valid-grains", -1);
     bool const counter = number("--counter", 0) != 0;
@@ -92,7 +94,7 @@ int main(int argc, char** argv)
     {
         auto const audioDef = "{\"id\":\"" + audio + "\",\"format\":\"urn:x-nmos:format:audio\",\"label\":\"test\",\"description\":\"test\",\"tags\":{\"urn:x-nmos:tag:grouphint/v1.0\":[\"Test:Audio\"]},"
                               "\"parents\":[],\"media_type\":\"audio/float32\",\"sample_rate\":{\"numerator\":" + std::to_string(audioRate) +
-                              ",\"denominator\":1},\"channel_count\":2,\"bit_depth\":32}";
+                              ",\"denominator\":1},\"channel_count\":" + std::to_string(audioChannels > 0 ? audioChannels : 2) + ",\"bit_depth\":32}";
         if (mxlCreateFlowWriter(instance, audioDef.c_str(), nullptr, &audioWriter, nullptr, nullptr) != MXL_STATUS_OK)
         {
             std::cerr << "cannot write the audio flow\n";
@@ -138,7 +140,8 @@ int main(int argc, char** argv)
                 {
                     for (auto const& fragment : slice.base.fragments)
                     {
-                        std::fill_n(reinterpret_cast<float*>(static_cast<std::uint8_t*>(fragment.pointer) + channel * slice.stride), fragment.size / sizeof(float), audioLevel);
+                        std::fill_n(reinterpret_cast<float*>(static_cast<std::uint8_t*>(fragment.pointer) + channel * slice.stride), fragment.size / sizeof(float),
+                            audioChannels > 0 ? audioLevel * static_cast<float>(channel + 1) : audioLevel);
                     }
                 }
                 mxlFlowWriterCommitSamples(audioWriter);
