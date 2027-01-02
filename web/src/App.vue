@@ -9,6 +9,7 @@ import CamerasTab from "./components/CamerasTab.vue";
 import NmosTab from "./components/NmosTab.vue";
 import SettingsTab from "./components/SettingsTab.vue";
 import { fmtBytes } from "./api.js";
+import { download, removeDownload, saveDownload } from "./downloads.js";
 import { actionFor, comboOf } from "./keys.js";
 import { nextTrack, toggleListen, toggleSource } from "./listen.js";
 import { onHidAction, restoreHid, SHUTTLE_SPEEDS } from "./hid.js";
@@ -202,6 +203,14 @@ onUnmounted(() => {
       <button class="btn small secondary" @click="state.error = ''">Dismiss</button>
     </div>
     <div v-if="state.restartRequired" class="banner warn">Settings imported: restart the replay to apply ports, format, counts, seed or domain.</div>
+    <div v-if="download?.state" class="banner" :class="download.state === 'failed' ? 'bad' : 'info'">
+      <template v-if="download.state === 'running'">Making {{ download.name }}.mxf… {{ Math.floor(download.progress * 100) }} %</template>
+      <template v-else-if="download.state === 'ready'">{{ download.name }}.mxf is ready ({{ fmtBytes(download.bytes) }}), kept for an hour.</template>
+      <template v-else>{{ download.name }}.mxf could not be made: {{ download.error }}</template>
+      <span class="spacer"></span>
+      <button v-if="download.state === 'ready'" class="btn small" @click="saveDownload(download.id)">Download</button>
+      <button class="btn small secondary" @click="removeDownload(download.id)">{{ download.state === "running" ? "Cancel" : "Remove" }}</button>
+    </div>
     <div v-if="state.notice" class="banner info">
       {{ state.notice }}
       <span class="spacer"></span>

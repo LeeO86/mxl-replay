@@ -66,7 +66,8 @@ void Catalog::open(std::string const& path)
         "CREATE TABLE IF NOT EXISTS playlists (id TEXT PRIMARY KEY, name TEXT);"
         "CREATE TABLE IF NOT EXISTS playlist_entries (playlist TEXT, position INTEGER, clip_id TEXT, speed REAL, end_action TEXT, auto_advance INTEGER);"
         "CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);"
-        "CREATE TABLE IF NOT EXISTS audio_items (id TEXT PRIMARY KEY, name TEXT, samples INTEGER, created_ns INTEGER);");
+        "CREATE TABLE IF NOT EXISTS audio_items (id TEXT PRIMARY KEY, name TEXT, samples INTEGER, created_ns INTEGER);"
+        "CREATE TABLE IF NOT EXISTS setups (name TEXT PRIMARY KEY, document TEXT NOT NULL);");
     // Columns added since 1.0 (1.6.0: a playlist can loop, transitions, own audio and the aux track): a
     // catalog from before gets them with their defaults.
     auto const addColumns = [this](char const* table, std::vector<std::pair<char const*, char const*>> const& columns) {
@@ -380,6 +381,53 @@ Catalog::AudioItem Catalog::audioItem(std::string const& id) const
         }
     }
     return {};
+}
+
+std::vector<std::string> Catalog::setups() const
+{
+    std::vector<std::string> names;
+    sqlite3_stmt* stmt = nullptr;
+    sqlite3_prepare_v2(db_, "SELECT name FROM setups ORDER BY name COLLATE NOCASE", -1, &stmt, nullptr);
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+    {
+        names.emplace_back(reinterpret_cast<char const*>(sqlite3_column_text(stmt, 0)));
+    }
+    sqlite3_finalize(stmt);
+    return names;
+}
+
+std::string Catalog::setup(std::string const& name) const
+{
+    sqlite3_stmt* stmt = nullptr;
+    sqlite3_prepare_v2(db_, "SELECT document FROM setups WHERE name=?", -1, &stmt, nullptr);
+    sqlite3_bind_text(stmt, 1, name.c_str(), -1, SQLITE_TRANSIENT);
+    std::string document;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+    {
+        document = reinterpret_cast<char const*>(sqlite3_column_text(stmt, 0));
+    }
+    sqlite3_finalize(stmt);
+    return document;
+}
+
+void Catalog::saveSetup(std::string const& name, std::string const& document)
+{
+    sqlite3_stmt* stmt = nullptr;
+    sqlite3_prepare_v2(db_, "INSERT INTO setups (name,document) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET document=excluded.document", -1, &stmt, nullptr);
+    sqlite3_bind_text(stmt, 1, name.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, document.c_str(), -1, SQLITE_TRANSIENT);
+    write(stmt);
+    sqlite3_finalize(stmt);
+}
+
+bool Catalog::deleteSetup(std::string const& name)
+{
+    sqlite3_stmt* stmt = nullptr;
+    sqlite3_prepare_v2(db_, "DELETE FROM setups WHERE name=?", -1, &stmt, nullptr);
+    sqlite3_bind_text(stmt, 1, name.c_str(), -1, SQLITE_TRANSIENT);
+    write(stmt);
+    sqlite3_finalize(stmt);
+    return sqlite3_changes(db_) > 0;
 }
 
 void Catalog::setState(std::string const& key, std::string const& value)

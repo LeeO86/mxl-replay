@@ -288,6 +288,8 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     // Upload bodies a crash (or an OOM kill) left behind.
     std::filesystem::remove_all(uploadDirectory(), ec);
     std::filesystem::create_directories(uploadDirectory(), ec);
+    std::filesystem::remove_all(downloadDirectory(), ec);
+    std::filesystem::create_directories(downloadDirectory(), ec);
     readFreeBytes();
     freeBytesThread_ = std::jthread([this](std::stop_token const& stop) {
         std::mutex mutex;
@@ -2975,6 +2977,30 @@ bool Engine::auxSourceExists(std::string const& source) const
     return source.rfind(kAudioItemPrefix, 0) == 0 ? !catalog_.audioItem(source).id.empty() : !catalog_.clip(source).id.empty();
 }
 
+std::vector<std::string> Engine::setups() const
+{
+    std::lock_guard lock{mutex_};
+    return catalog_.setups();
+}
+
+std::string Engine::setup(std::string const& name) const
+{
+    std::lock_guard lock{mutex_};
+    return catalog_.setup(name);
+}
+
+void Engine::saveSetup(std::string const& name, std::string const& document)
+{
+    std::lock_guard lock{mutex_};
+    catalog_.saveSetup(name, document);
+}
+
+bool Engine::deleteSetup(std::string const& name)
+{
+    std::lock_guard lock{mutex_};
+    return catalog_.deleteSetup(name);
+}
+
 std::vector<Catalog::AudioItem> Engine::audioItems() const
 {
     std::lock_guard lock{mutex_};
@@ -4031,23 +4057,30 @@ std::pair<int, std::string> Engine::admitUpload(std::uint64_t bytes) const
     {
         return {413, "the upload is larger than " + std::to_string(config_.uploadMaxMb) + " MB (REPLAY_UPLOAD_MAX_MB)"};
     }
-    // The body, its JPEG frames (estimated), what the camera buffers still grow into, and a reserve:
-    // an upload must not take the disk the recording needs.
+    // The body and its JPEG frames (estimated).
+    auto const reason = noRoomFor(bytes * (1 + kUploadExpansion), "upload (the file, its frames, ");
+    return {reason.empty() ? 0 : 507, reason};
+}
+
+std::string Engine::noRoomFor(std::uint64_t bytes, std::string const& what) const
+{
+    // Neither an upload nor a download may take the disk the recording needs.
     std::uint64_t cameraBytes = 0;
     for (auto const& camera : config_.cameras)
     {
         cameraBytes += segmentBytes(config_.storageDir + "/cam" + std::to_string(camera.index));
     }
     auto const cameraGrowth = cameraBudgetBytes_ > cameraBytes ? cameraBudgetBytes_ - cameraBytes : 0;
-    auto const need = bytes * (1 + kUploadExpansion) + cameraGrowth + kUploadReserveBytes;
+    auto const need = bytes + cameraGrowth + kUploadReserveBytes;
     auto const free = freeBytes();
     if (free < need)
     {
         auto const gb = [](std::uint64_t value) { return std::to_string(value / 1000000000ull) + "." + std::to_string(value / 100000000ull % 10); };
-        return {507, "not enough free storage for this upload: about " + gb(need) + " GB needed (the file, its frames, the camera buffers' growth, a reserve), " +
-                         gb(free) + " GB free"};
+        auto const open = what.find('(');
+        return "not enough free storage for this " + what.substr(0, open) + "about " + gb(need) + " GB needed " + what.substr(open) +
+               "the camera buffers' growth, a reserve), " + gb(free) + " GB free";
     }
-    return {0, {}};
+    return {};
 }
 
 void Engine::readFreeBytes()
@@ -4557,7 +4590,7 @@ std::string Engine::statusJson() const
         }
         out << '}';
     }
-    out << "],\"preview\":" << previewStatusJson(config_, preview) << '}';
+    out << "],\"preview\":" << previewStatusJson(config_, preview) << ",\"download\":" << downloadJson() << '}';
     return out.str();
 }
 } // namespace replay

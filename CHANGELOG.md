@@ -16,6 +16,8 @@ Versions follow [Semantic Versioning](https://semver.org).
 - **Uploads keep their audio channels** in such a layout, and "Edit clip" says which channel of the file plays on which track.
 - **Audio meters on the LSM page** for every camera and the output, grouped by track.
 - **Listening in the browser** with `REPLAY_PREVIEW_MODE=webrtc`: click on a meter or use M, T and Shift+T; the volume counts for this browser. MediaMTX gets one more stream per channel, `<prefix>/monitor-<n>`.
+- **Download a clip or a playlist as one MXF file** from the Library or the Playlists page. The file has the recording at 100 % and every audio channel as its own track. A playlist is its clips one after the other with cuts: the speeds, transitions and the aux track are not in the file. `REPLAY_DOWNLOAD_CODEC` chooses the codec: `avc-intra-100` (default), `xdcam-hd422` or `dnxhr-hq`. One download at a time, made in the background; the file is kept for an hour.
+- **Saved setups** in Settings: the modes of every channel, the jog sound, your keys and what you listen to, kept on the replay under a name. Load one on any browser, or export and import it as a file.
 - **The LSM page has a clip list** below the speed: a playlist in short form and the recorded clips, newest first. Drag to reorder the playlist or to add a clip to it. A click on a clip cues it, the next plays it, the next pauses it. Speeds, end actions and transitions stay on the Playlists page.
 
 ### Fixed

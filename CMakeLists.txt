@@ -31,6 +31,7 @@ add_library(replay-core STATIC
     src/media/scale.cpp
     src/media/convert.cpp
     src/media/mosaic.cpp
+    src/media/mxf.cpp
     src/flow/dis.cpp
     src/flow/cuda_flow.cpp
     src/flow/ofa.cpp
@@ -55,6 +56,7 @@ add_library(replay-core STATIC
     src/ops/publisher.cpp
     src/ops/child.cpp
     src/app/engine.cpp
+    src/app/download.cpp
     src/mxl/io.cpp
     src/nmos/node.cpp
 )
@@ -93,6 +95,7 @@ if(REPLAY_BUILD_TESTS)
         tests/unit/test_blend.cpp
         tests/unit/test_tracks.cpp
         tests/unit/test_audio_engine.cpp
+        tests/unit/test_download.cpp
     )
     target_link_libraries(unit-tests PRIVATE replay-core)
     target_compile_options(unit-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)

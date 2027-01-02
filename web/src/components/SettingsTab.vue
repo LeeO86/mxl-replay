@@ -3,6 +3,7 @@
 // export/import as one JSON document (§8.5), the keyboard map and the jog/shuttle controller (§8.4).
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import Segmented from "./Segmented.vue";
+import Setups from "./Setups.vue";
 import { api, AUDIO_MODES, MOTION_MODES } from "../api.js";
 import { ACTIONS, comboOf, keyLabel, keymap, resetKeys, setKey } from "../keys.js";
 import { BUTTON_LAYOUTS, connectHid, disconnectHid, hid, SHUTTLE_SPEEDS } from "../hid.js";
@@ -157,6 +158,8 @@ const ACTION_LABELS = { ...Object.fromEntries(ACTIONS.map((a) => [a.id, a.label]
     <button class="btn secondary" :aria-pressed="state.status.jog_audio" @click="setJogAudio(!state.status.jog_audio)">Sound while jogging: {{ state.status.jog_audio ? "on" : "off" }}</button>
     <p class="note">On: every step of a standing channel plays the sound at the new position, to find an IN or OUT by ear. It also goes to the channel's output.</p>
   </div>
+
+  <Setups />
 
   <div class="grid two">
     <div class="panel">

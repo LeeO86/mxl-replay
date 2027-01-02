@@ -2,7 +2,8 @@
 # Uploads over HTTP (1.8.2): the body goes to REPLAY_STORAGE_DIR/incoming as it arrives and is converted
 # frame by frame. A 30 s 25p YUV4MPEG2 file (about 33 MB) becomes a 1500-frame clip in a 50p house,
 # a WAV an audio item, a body over REPLAY_UPLOAD_MAX_MB is answered 413, /livez answers during an
-# upload, a damaged JPEG is answered 400 (the process stays), and no body file is left behind. CURL may name another curl (a lab wrapper); the default is curl.
+# upload, a damaged JPEG is answered 400 (the process stays), and no body file is left behind. The clip comes back as an MXF file (1.12.0).
+# CURL may name another curl (a lab wrapper); the default is curl.
 set -euo pipefail
 BIN=${1:-./build/mxl-replay}
 CURL=${CURL:-curl}
@@ -81,7 +82,7 @@ PID=""
 REPLAY_FORMAT=320x180p50 REPLAY_INPUTS=1 REPLAY_CHANNELS=1 REPLAY_BUFFER_HOURS=0.01 \
 REPLAY_STORAGE_DIR="$DIR/media" REPLAY_STATE_DIR="$DIR/state" REPLAY_STORAGE_MIN_MBPS=0 REPLAY_SYNTHETIC=true \
 WEB_PORT="$PORT" NMOS_ENABLE=false NMOS_HOST_ADDRESS=192.0.2.12 MXL_DOMAIN_SCAN_PATH="$DIR/mxl" \
-MXL_OUTPUT_DOMAIN_DIR="$DIR/mxl/replay-ci" MXL_OUTPUT_DOMAIN_ID=44444444-4444-4444-4444-444444444447 HOST_ID=ci-replay \
+MXL_OUTPUT_DOMAIN_DIR="$DIR/mxl/replay-ci" MXL_OUTPUT_DOMAIN_ID=44444444-4444-4444-4444-444444444447 HOST_ID=ci-replay REPLAY_DOWNLOAD_CODEC=dnxhr-hq \
 "$BIN" >>"$DIR/log.txt" 2>&1 &
 PID=$!
 for _ in $(seq 1 200); do
@@ -117,6 +118,23 @@ assert frames == 1500, frames
 '
 "$CURL" -sf -X POST -H 'content-type: application/octet-stream' --data-binary "@$DIR/tone.wav" \
   "http://127.0.0.1:${PORT}/api/v1/uploads?name=tone" | grep -q '"kind":"audio"'
+# The clip as an MXF file: made in the background, then sent whole.
+clip=$("$CURL" -sf "http://127.0.0.1:${PORT}/api/v1/clips" | python3 -c 'import json, sys; print([c["id"] for c in json.load(sys.stdin) if c["name"] == "long"][0])')
+download=$("$CURL" -sf -X POST "http://127.0.0.1:${PORT}/api/v1/clips/${clip}/download" | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
+size=""
+for _ in $(seq 1 300); do
+  size=$("$CURL" -sf -m 2 "http://127.0.0.1:${PORT}/api/v1/status" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)["download"]
+assert d["state"] in ("running", "ready"), d
+print(d["bytes"] if d["state"] == "ready" else "")')
+  if [[ -n "$size" ]]; then break; fi
+  sleep 0.1
+done
+"$CURL" -sf -o "$DIR/clip.mxf" "http://127.0.0.1:${PORT}/api/v1/downloads/${download}"
+test "$(stat -c %s "$DIR/clip.mxf")" = "$size"
+python3 -c 'import sys; assert open(sys.argv[1], "rb").read(4) == b"\x06\x0e\x2b\x34"' "$DIR/clip.mxf"
+"$CURL" -sf -X DELETE "http://127.0.0.1:${PORT}/api/v1/downloads/${download}" | grep -q deleted
 # A damaged JPEG: 400, and the replay keeps running (libjpeg's default error handler called exit()).
 code=$("$CURL" -s -o "$DIR/damaged.json" -w '%{http_code}' -X POST -H 'content-type: image/jpeg' \
   --data-binary "@$DIR/damaged.jpg" "http://127.0.0.1:${PORT}/api/v1/uploads?name=damaged")

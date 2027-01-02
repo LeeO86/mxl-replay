@@ -31,6 +31,7 @@
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -238,6 +239,22 @@ public:
     // Stops a running upload (shutdown): it fails with "shutting down" after its current frame.
     void stopUploads() { uploadsStopped_.store(true); }
     std::string exportClip(std::string const& id, std::string& error);
+    // A clip's or a playlist's recording as an MXF file for the browser (SPECIFICATION.md §7.1, 1.12.0), made in the
+    // background, one at a time. The download's id; empty with an HTTP `status` and `error`.
+    std::string startDownload(bool playlist, std::string const& id, int& status, std::string& error);
+    // The path of a finished download and the `name` of what it holds; empty when there is none.
+    [[nodiscard]] std::string readyDownload(std::string const& id, std::string& name) const;
+    // Stops it, or removes its file. False when the id is unknown.
+    bool removeDownload(std::string const& id);
+    // Where the files are made (in the storage directory; emptied at start).
+    [[nodiscard]] std::string downloadDirectory() const { return config_.storageDir + "/downloads"; }
+
+    // Saved setups: the web page's own JSON documents by name (SPECIFICATION.md §8.3, 1.12.0).
+    [[nodiscard]] std::vector<std::string> setups() const;
+    // Empty when unknown.
+    [[nodiscard]] std::string setup(std::string const& name) const;
+    void saveSetup(std::string const& name, std::string const& document);
+    bool deleteSetup(std::string const& name);
     bool consolidate(std::string const& id, std::string& error);
 
     // An audio route's `phase` is the number of its track, from 1.
@@ -528,6 +545,13 @@ private:
     void loadRoutes();
     // `created`: the files and the folder this export made (a failed one removes them).
     std::string exportClip(std::string const& id, std::string& error, std::vector<std::string>& created);
+    void runDownload(std::stop_token const& stop, std::string const& id, std::vector<ClipRef> const& clips, std::uint64_t frames);
+    void writeDownload(std::stop_token const& stop, std::string const& id, std::string const& path, std::vector<ClipRef> const& clips, std::uint64_t frames);
+    [[nodiscard]] std::string downloadPath(std::string const& id) const;
+    [[nodiscard]] std::string downloadJson() const;
+    // Why `bytes` more do not fit next to what the camera buffers still grow into and a reserve; empty when they do.
+    // `what`: "upload (the file, its frames, ".
+    [[nodiscard]] std::string noRoomFor(std::uint64_t bytes, std::string const& what) const;
     void loadSenders();
     // Logs channels, and cameras, with the same label: controllers connect by label (lock held).
     void warnSameLabels() const;
@@ -605,5 +629,19 @@ private:
     // The stored picture being read for the UI, one at a time and not on the web server's thread.
     mutable std::mutex pictureMutex_;
     mutable std::future<std::vector<std::uint8_t>> picture_;
+    struct Download
+    {
+        std::string id;
+        std::string name;
+        std::string state; // empty (none), running, ready, failed
+        std::string error;
+        double progress = 0;
+        std::uint64_t bytes = 0;
+    };
+    mutable std::mutex downloadMutex_;
+    std::condition_variable_any downloadWake_;
+    Download download_;
+    int downloadSerial_ = 0;
+    std::jthread downloadThread_;
 };
 } // namespace replay

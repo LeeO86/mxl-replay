@@ -78,6 +78,12 @@ export function setKey(id, combo) {
   save();
 }
 
+/** The keys of a saved setup; an action it does not know keeps its default. */
+export function setKeys(saved) {
+  Object.assign(keymap, defaults(), Object.fromEntries(ACTIONS.filter((a) => typeof saved[a.id] === "string").map((a) => [a.id, saved[a.id]])));
+  save();
+}
+
 export function resetKeys() {
   Object.assign(keymap, defaults());
   save();

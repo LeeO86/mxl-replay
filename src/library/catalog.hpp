@@ -68,6 +68,14 @@ public:
     // Empty id when unknown.
     [[nodiscard]] AudioItem audioItem(std::string const& id) const;
 
+    // Saved setups (1.12.0): JSON documents of the web page by name.
+    [[nodiscard]] std::vector<std::string> setups() const;
+    // Empty when unknown.
+    [[nodiscard]] std::string setup(std::string const& name) const;
+    void saveSetup(std::string const& name, std::string const& document);
+    // False when unknown.
+    bool deleteSetup(std::string const& name);
+
     void setState(std::string const& key, std::string const& value);
     [[nodiscard]] std::string state(std::string const& key) const;
 
