@@ -3,6 +3,10 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Changes to know before the update
+
+- **A live channel (EE) is two frames later: `REPLAY_LIVE_DELAY_FRAMES` is now 4 by default, not 2** (40 ms more at 50 frames/s). With 2, the picture was often not recorded yet when it was needed, so some frames and their sound came late: 4 to 6 % of the frames took longer than one frame time in a test at 1080p50, and less than 1 % with 4. Clips and slow motion do not change. Set 2 to get the old delay back.
+
 ## 1.11.0 (2026-12-29)
 
 ### Changes to know before the update

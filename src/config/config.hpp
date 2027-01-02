@@ -99,7 +99,7 @@ struct Config
     int rampFrames = 3;
     double hfrSnap = 0.1;
     int segmentSeconds = 10;
-    int liveDelayFrames = 2;
+    int liveDelayFrames = 4;
     // A connected camera input that records nothing for this long logs recording_stopped.
     double inputStallS = 2;
     bool playOnFirstClick = false;
