@@ -315,7 +315,7 @@ TEST_CASE("the start removes only files the replay made in its storage")
     CHECK(std::filesystem::exists(media / "incoming" / "download-12.mxf"));
     CHECK(std::filesystem::exists(media / "downloads" / "download-12.mxf")); // not the replay's folder
     CHECK(std::filesystem::is_symlink(media / "incoming" / "body-link01"));
-    // The leftovers of a crash, also of an older version.
+    // Leftovers of an upload and a download.
     CHECK_FALSE(std::filesystem::exists(media / "incoming" / "body-aB3xY9"));
     CHECK_FALSE(std::filesystem::exists(media / ".mxl-replay-downloads" / "download-12.mxf"));
     std::filesystem::remove_all(dir);

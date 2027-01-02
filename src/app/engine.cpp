@@ -298,7 +298,7 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     }
     libraryDir_ = config_.storageDir + "/library";
     std::filesystem::create_directories(libraryDir_, ec);
-    // Upload bodies and downloads a crash (or an OOM kill) left behind. Other files there are not the replay's.
+    // Leftovers of uploads and downloads. Other files there are not the replay's.
     for (auto const& [folder, own] : {std::pair{uploadDirectory(), std::regex("body-[A-Za-z0-9]{6}")}, std::pair{downloadDirectory(), std::regex("download-[0-9]+\\.mxf")}})
     {
         std::filesystem::create_directories(folder, ec);
