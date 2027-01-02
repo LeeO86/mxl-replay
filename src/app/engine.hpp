@@ -700,6 +700,9 @@ private:
         DownloadKind kind = DownloadKind::Original;
         int channel = 0;
     };
+    // Starting and removing a download, one after the other: both use `downloadThread_`. Taken before every other
+    // lock; the download's thread never takes it (a start waits for the last one to end).
+    std::mutex downloadStartMutex_;
     mutable std::mutex downloadMutex_;
     std::condition_variable_any downloadWake_;
     Download download_;

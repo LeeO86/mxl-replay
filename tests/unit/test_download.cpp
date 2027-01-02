@@ -41,6 +41,7 @@ struct MxfFile
     int height = 0;
     AVRational rate{0, 1};
     bool interlaced = false;
+    bool topFirst = false;
     std::string timecode;
     // The luma of a pixel in the first and the second line of every frame.
     std::vector<std::pair<int, int>> luma;
@@ -82,6 +83,7 @@ MxfFile readMxf(std::string const& path)
             };
             out.luma.emplace_back(at(0), at(1));
             out.interlaced = (frame->flags & AV_FRAME_FLAG_INTERLACED) != 0;
+            out.topFirst = (frame->flags & AV_FRAME_FLAG_TOP_FIELD_FIRST) != 0;
         }
     };
     while (av_read_frame(file, packet) == 0)
@@ -610,6 +612,148 @@ TEST_CASE("channel 1 is not stopped for a finished clip while another channel is
     CHECK(bench.call("POST", "/api/v1/clips/" + clip + "/download", R"({"kind":"finished","channel":1})").status == 409);
     CHECK(bench.call("POST", "/api/v1/clips/" + clip + "/download", R"({"kind":"finished","channel":2})").status == 202);
     CHECK(bench.finished() == "ready");
+}
+
+namespace
+{
+// Makes the finished playlist with channel 1 and checks it against what channel 2 plays: every picture (its first two
+// lines, one of each field) and the sound of every grain. A file that starts on IN is one grain ahead of Play.
+MxfFile checkAgainstChannel(Bench& bench, std::string const& list)
+{
+    auto const& house = bench.engine.config().format;
+    REQUIRE(bench.call("POST", "/api/v1/playlists/" + list + "/download", R"({"kind":"finished","channel":1})").status == 202);
+    REQUIRE_MESSAGE(bench.finished() == "ready", bench.download().get("error")->text);
+    auto file = readMxf(bench.call("GET", "/api/v1/downloads/" + bench.download().get("id")->text).file);
+    bench.engine.playPlaylist(2, list, true);
+    Frame10 picture;
+    picture.allocate(house.width, house.height);
+    std::size_t sample = static_cast<std::size_t>(audioSamplesForFrame(0, house.rateNum, house.rateDen));
+    for (std::size_t i = 1; i < file.luma.size(); ++i)
+    {
+        CAPTURE(i);
+        auto const grain = bench.engine.render(2, indexToTimestamp(house.rateNum, house.rateDen, 90000 + i));
+        unpackV210(grain.v210.data(), 0, picture);
+        CHECK(std::abs(file.luma[i].first - picture.y[40]) <= 8);
+        CHECK(std::abs(file.luma[i].second - picture.y[static_cast<std::size_t>(house.width) + 40]) <= 8);
+        auto const channels = file.audio.size();
+        auto const samples = grain.audio.size() / channels;
+        // The first two grains fade in from silence, one grain apart.
+        for (std::size_t channel = 0; i > 3 && i + 1 < file.luma.size() && channel < channels; ++channel)
+        {
+            CHECK(std::abs(file.audio[channel][sample + samples / 2] / 8388607.0 - grain.audio[samples / 2 * channels + channel]) < 1e-5);
+        }
+        sample += samples;
+    }
+    return file;
+}
+} // namespace
+
+TEST_CASE("a finished clip at 1080i25 keeps both fields, top field first")
+{
+    for (char const* codec : {"avc-intra-100", "xdcam-hd422"})
+    {
+        CAPTURE(codec);
+        Bench bench("finished-interlaced",
+            {{"REPLAY_FORMAT", "1080i25"}, {"REPLAY_CHANNELS", "2"}, {"REPLAY_DOWNLOAD_CODEC", codec}, {"CH1_MOTION", "blend"}, {"CH2_MOTION", "blend"}});
+        constexpr std::uint64_t kFrame = 40000000ull;
+        for (int i = 0; i < 30; ++i)
+        {
+            // The bottom field (the odd lines) is 300 brighter.
+            auto woven = flat(1920, 1080, 200 + 8 * i);
+            for (std::size_t line = 1; line < 1080; line += 2)
+            {
+                std::fill_n(woven.y.begin() + static_cast<std::ptrdiff_t>(line * 1920), 1920, static_cast<std::uint16_t>(500 + 8 * i));
+            }
+            auto const tai = kBase + static_cast<std::uint64_t>(i) * kFrame;
+            bench.engine.ingestAudio(1, tai, std::vector<float>(1920 * 3, 0.1F + static_cast<float>(i) * 0.002F), 3);
+            bench.engine.ingestVideo(1, 1, tai, std::move(woven));
+        }
+        // 2 house frames of the bench's 50p are one frame here.
+        auto const a = bench.clip("a", 2 * 2, 2 * 10);
+        auto const b = bench.clip("b", 2 * 15, 2 * 21);
+        auto const list = idOf(bench.call("POST", "/api/v1/playlists", R"({"name":"x","entries":[{"clip_id":")" + a + R"("},{"clip_id":")" + b +
+                                                                          R"(","speed":0.5,"transition":"mix","transition_frames":4}]})"));
+        auto const file = checkAgainstChannel(bench, list);
+        CHECK(file.interlaced);
+        CHECK(file.topFirst);
+        CHECK(av_cmp_q(file.rate, AVRational{25, 1}) == 0);
+        // 8 steps and 12 at 50 %, less the 4 the mix overlaps, and the last OUT.
+        CHECK(file.luma.size() == 17);
+        CHECK(std::abs(file.luma.front().first - 216) <= 8);
+        CHECK(std::abs(file.luma.front().second - 516) <= 8);
+        CHECK(std::abs(file.luma.back().first - 368) <= 8);
+        CHECK(std::abs(file.luma.back().second - 668) <= 8);
+    }
+}
+
+TEST_CASE("a finished clip of a high-frame-rate camera shows its real frames in slow motion")
+{
+    Bench bench("finished-hfr", {{"REPLAY_CHANNELS", "2"}, {"CAM1_PHASES", "3"}, {"CH1_MOTION", "blend"}, {"CH2_MOTION", "blend"}});
+    for (int i = 0; i < 40; ++i)
+    {
+        auto const tai = kBase + static_cast<std::uint64_t>(i) * kPeriod;
+        bench.engine.ingestAudio(1, tai, std::vector<float>(960 * 3, 0.1F + static_cast<float>(i) * 0.002F), 3);
+        for (int phase = 0; phase < 3; ++phase)
+        {
+            bench.engine.ingestVideo(1, phase + 1, tai, flat(256, 128, 100 + 6 * (3 * i + phase)));
+        }
+    }
+    auto const a = bench.clip("a", 4, 14);
+    auto const b = bench.clip("b", 20, 30);
+    // 33.3 %: every output grain is one frame of the camera.
+    auto const third = idOf(bench.call("POST", "/api/v1/playlists", R"({"name":"x","entries":[{"clip_id":")" + a + R"(","speed":0.3333333333}]})"));
+    auto const real = checkAgainstChannel(bench, third);
+    CHECK(real.luma.size() >= 31);
+    CHECK(real.luma.size() <= 32);
+    for (std::size_t i = 0; i < 31; ++i)
+    {
+        CAPTURE(i);
+        CHECK(std::abs(real.luma[i].first - static_cast<int>(172 + 6 * i)) <= 5);
+    }
+    // 100 %, then 50 % and 20 % (between two of its frames), with a mix.
+    auto const list = idOf(bench.call("POST", "/api/v1/playlists",
+        R"({"name":"y","entries":[{"clip_id":")" + a + R"("},{"clip_id":")" + b + R"(","speed":0.5,"transition":"mix","transition_frames":6},{"clip_id":")" + a +
+            R"(","speed":0.2}]})"));
+    CHECK(checkAgainstChannel(bench, list).luma.size() > 60);
+}
+
+TEST_CASE("a download that is removed while it is started is not made, and the channel is free")
+{
+    Bench bench("download-race", {{"REPLAY_FORMAT", "1920x1080p50"}, {"REPLAY_DOWNLOAD_CODEC", "avc-intra-100"}});
+    for (int i = 0; i < 2; ++i)
+    {
+        bench.engine.ingestVideo(1, 1, kBase + static_cast<std::uint64_t>(i * 1500) * kPeriod, flat(1920, 1080, 300));
+    }
+    auto const clip = bench.clip("30 s", 0, 1500);
+    auto const start = [&] {
+        int status = 0;
+        std::string error;
+        return bench.engine.startDownload(false, clip, DownloadKind::Finished, 1, status, error);
+    };
+    auto running = start();
+    for (int round = 0; round < 5; ++round)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        CHECK(bench.engine.removeDownload(running));
+        // The next start waits for the one before to end. Meanwhile a browser reads the new id from the status and
+        // removes it, before the answer to the POST is there.
+        std::thread remover([&] {
+            for (bool removed = false; !removed;)
+            {
+                Json status;
+                (void)parseJson(bench.engine.statusJson(), status);
+                removed = bench.engine.removeDownload(status.get("download")->get("id")->text);
+            }
+        });
+        CHECK_FALSE(start().empty());
+        remover.join();
+        for (int i = 0; i < 100 && bench.engine.exporting(1); ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK_FALSE(bench.engine.exporting(1));
+        running = start();
+    }
 }
 
 TEST_CASE("the http server sends a file with its length while it answers others")

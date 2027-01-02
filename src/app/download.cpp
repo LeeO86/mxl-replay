@@ -41,6 +41,7 @@ std::uint64_t distance(std::uint64_t a, std::uint64_t b)
 
 std::string Engine::startDownload(bool playlist, std::string const& id, DownloadKind kind, int channel, int& status, std::string& error)
 {
+    std::lock_guard start{downloadStartMutex_};
     auto const period = framePeriodNs(config_.format.rateNum, config_.format.rateDen);
     bool const finished = kind == DownloadKind::Finished;
     DownloadJob job;
@@ -427,6 +428,7 @@ std::string Engine::readyDownload(std::string const& id, std::string& name) cons
 
 bool Engine::removeDownload(std::string const& id)
 {
+    std::lock_guard start{downloadStartMutex_};
     std::lock_guard lock{downloadMutex_};
     if (id.empty() || download_.id != id)
     {
