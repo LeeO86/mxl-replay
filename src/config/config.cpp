@@ -704,7 +704,7 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& envIn, std::ma
     cfg.rampFrames = parseInt("REPLAY_RAMP_FRAMES", take(values, "REPLAY_RAMP_FRAMES", "3"), 0, 60);
     cfg.hfrSnap = parseDouble("REPLAY_HFR_SNAP", take(values, "REPLAY_HFR_SNAP", "0.1"), 0, 1);
     cfg.segmentSeconds = parseInt("REPLAY_SEGMENT_SECONDS", take(values, "REPLAY_SEGMENT_SECONDS", "10"), 1, 120);
-    cfg.liveDelayFrames = parseInt("REPLAY_LIVE_DELAY_FRAMES", take(values, "REPLAY_LIVE_DELAY_FRAMES", "2"), 0, 30);
+    cfg.liveDelayFrames = parseInt("REPLAY_LIVE_DELAY_FRAMES", take(values, "REPLAY_LIVE_DELAY_FRAMES", "4"), 0, 30);
     cfg.inputStallS = parseDouble("REPLAY_INPUT_STALL_S", take(values, "REPLAY_INPUT_STALL_S", "2"), 0.1, 3600);
     bool flag = false;
     if (!parseBool(take(values, "REPLAY_PLAY_ON_FIRST_CLICK", "false"), &flag))

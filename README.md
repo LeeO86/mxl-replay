@@ -93,7 +93,7 @@ Process state lives in `REPLAY_STATE_DIR` (default `/config`): `index.sqlite` (c
 | `REPLAY_RAMP_FRAMES` | 3 |
 | `REPLAY_HFR_SNAP` | 0.1 |
 | `REPLAY_SEGMENT_SECONDS` | 10 |
-| `REPLAY_LIVE_DELAY_FRAMES` | 2 (0–30). 4 is recommended when channels play live, see [the live delay](#live-delay) |
+| `REPLAY_LIVE_DELAY_FRAMES` | 4 (0–30), see [the live delay](#live-delay) |
 | `REPLAY_INPUT_STALL_S` | 2. A connected camera input that records nothing for this many seconds logs `recording_stopped` (0.1–3600) |
 | `REPLAY_PLAY_ON_FIRST_CLICK` | false |
 | `REPLAY_ALLOW_CPU_INTERP` | false |
@@ -255,7 +255,7 @@ A change of `REPLAY_FORMAT` gives the video and data flows new ids (the format i
 
 Give every camera and every channel its own label. The same label twice is logged (`same_label`) and shown in the UI, because NMOS controllers cannot tell the two apart.
 
-<a id="live-delay"></a>A live channel shows a picture `REPLAY_LIVE_DELAY_FRAMES` (default 2) frames after its capture time. **Set it to 4 when channels play live.** With 2, the picture is often not recorded yet when it is needed: the channel waits for it and cannot decode it ahead, so some frames and their sound come late. In a test at 1080p50, 4 to 6 % of the frames took longer than one frame time with 2, and less than 1 % with 4. The cost is two frames more delay (40 ms at 50 frames/s).
+<a id="live-delay"></a>A live channel (EE) shows a picture `REPLAY_LIVE_DELAY_FRAMES` (default 4) frames after its capture time, 80 ms at 50 frames/s. Clips and slow motion do not use this delay. With 2, the picture is often not recorded yet when it is needed: the channel waits for it and cannot decode it ahead, so some frames and their sound come late. In a test at 1080p50, 4 to 6 % of the frames took longer than one frame time with 2, and less than 1 % with 4. 3 was not measured.
 
 ## Deploy
 
