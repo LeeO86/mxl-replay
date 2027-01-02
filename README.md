@@ -220,7 +220,7 @@ On the LSM page the meters next to the monitor and below each camera show every 
 | `xdcam-hd422` | MPEG-2 4:2:2, 50 Mbit/s, long GOP | about 23 GB an hour | 1080 and 720; 1080p50 and 1080p59.94 are written as 1080i, top field first, because XDCAM has no 1080p50 |
 | `dnxhr-hq` | DNxHR HQ, 8 bit 4:2:2 | about 165 GB an hour | every progressive format |
 
-The replay makes one download at a time, for all browsers (409 for a second one), with four encoder threads below the playout's priority. In the lab a 14 s clip at 1080p50 took 8 to 10 s. The file is in `REPLAY_STORAGE_DIR/downloads`, which is emptied at start. It goes after an hour, with *Remove*, or when the next one starts. When the disk has no room next to the camera buffers, the answer is 507. `POST …/download` answers 202 with an id; `download` in the status has its `state` (`running`, `ready`, `failed`) and `progress`.
+The replay makes one download at a time, for all browsers (409 for a second one), with four encoder threads below the playout's priority. It takes about as long as the clip: in the lab, 30 s of detailed pictures at 1080p50 took 28 to 38 s. The file is in `REPLAY_STORAGE_DIR/downloads`, which is emptied at start. It goes after an hour, with *Remove*, or when the next one starts. When the disk has no room next to the camera buffers, the answer is 507. `POST …/download` answers 202 with an id; `download` in the status has its `state` (`running`, `ready`, `failed`) and `progress`.
 
 ## Saved setups
 
