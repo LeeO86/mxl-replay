@@ -31,6 +31,8 @@ struct HttpResponse
     // More header lines (the widget routes' CSP, CORS).
     std::vector<std::pair<std::string, std::string>> headers;
     bool websocket = false;
+    // Sends this file instead of `body` (a download), on a thread of its own.
+    std::string file;
 };
 
 using HttpHandler = std::function<HttpResponse(HttpRequest const&)>;

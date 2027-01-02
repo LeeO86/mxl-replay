@@ -500,6 +500,22 @@ The flow step (1–5) is a module behind one interface:
   before. Status per channel: `idle_playlist`, `idle` (it plays now); log `idle_playlist`.
 - Library search by name/tag/camera/time; thumbnails per clip.
 
+### 7.1 Downloads (1.12.0)
+
+- `POST /api/v1/clips/{id}/download` and `/api/v1/playlists/{id}/download` make one MXF file (OP1a) in the
+  background: the recording from IN to OUT at 100 %, for a playlist of each entry's clip one after the other
+  (no speeds, transitions or aux track; a deleted clip is left out). One video track, one mono track of 24-bit
+  PCM at 48 kHz per channel of the audio tracks (§5.4; an upload's audio map applies). Start timecode: the
+  recording time of the first frame.
+- Codec: `REPLAY_DOWNLOAD_CODEC`, `avc-intra-100`, `xdcam-hd422` or `dnxhr-hq`. XDCAM HD422 has no 1080p50: two
+  frames are woven into one, top field first. A codec that cannot hold the house format is answered with 400.
+- One at a time (409). The clips' ranges are protected until the file is made. It is encoded on the CPU with four
+  threads at a lower priority than the playout. 507 when the disk has no room next to the camera buffers' growth.
+- Status: `download` with `codec`, `id`, `name`, `state` (empty, `running`, `ready`, `failed`), `progress`, `bytes`
+  and `error`. Log: `download_started`, `download_ready`, `download_failed`.
+- `GET /api/v1/downloads/{id}` sends the file on a thread of its own; `DELETE` stops it or removes the file. The
+  files are in `REPLAY_STORAGE_DIR/downloads` (emptied at start), at most one, for an hour.
+
 ---
 
 ## 8. User interface
@@ -554,6 +570,9 @@ entry the clip's IN thumbnail, the transition in and own audio; the aux track, 1
 phase groups, buffer settings, storage status), NMOS, Settings (per channel: motion,
 audio and timecode mode, lock to the first channel, play on red light (§8.8) and the
 tally; config import/export as one JSON document) — like the siblings.
+Saved setups (1.12.0, in Settings): the channels' modes, play on red light and lock, the jog sound, the
+keyboard map and the listening choice under a name. The page makes and applies the document; the server
+keeps it (`/api/v1/setups?name=…`, `GET`, `PUT`, `DELETE`, a JSON object up to 64 KB).
 
 ### 8.4 Controllers
 
@@ -761,6 +780,7 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
 | `REPLAY_INTERP_PRESET` | `balanced` |
 | `REPLAY_SLOWMO_AUDIO` | `mute` |
 | `REPLAY_AUDIO_TRACKS` | unset: one stereo track (§5.4) |
+| `REPLAY_DOWNLOAD_CODEC` | `avc-intra-100` (or `xdcam-hd422`, `dnxhr-hq`; §7.1) |
 | `REPLAY_JOG_AUDIO` | `true` |
 | `REPLAY_INPUT_STALL_S` | 2 (seconds without a recorded grain before `recording_stopped`) |
 | `REPLAY_STATE_DIR` (second name `STATE_DIR`) | `/config` (catalog, imported settings, IS-05 routes and senders) |

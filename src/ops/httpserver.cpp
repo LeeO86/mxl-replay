@@ -6,8 +6,11 @@
 #include "util/sha1.hpp"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <sys/sendfile.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -81,6 +84,8 @@ std::string statusText(int status)
         return "OK";
     case 201:
         return "Created";
+    case 202:
+        return "Accepted";
     case 400:
         return "Bad Request";
     case 404:
@@ -103,7 +108,8 @@ std::string statusText(int status)
         return "Error";
     }
 }
-std::string responseText(HttpResponse const& response)
+// `length`: of a body that is sent after it (a file).
+std::string responseText(HttpResponse const& response, std::optional<std::uint64_t> length = {})
 {
     std::string extra;
     for (auto const& [name, value] : response.headers)
@@ -111,9 +117,9 @@ std::string responseText(HttpResponse const& response)
         extra += "\r\n" + name + ": " + value;
     }
     return "HTTP/1.1 " + std::to_string(response.status) + " " + statusText(response.status) + "\r\nContent-Type: " + response.contentType +
-           "\r\nContent-Length: " + std::to_string(response.body.size()) +
+           "\r\nContent-Length: " + std::to_string(length.value_or(response.body.size())) +
            (response.cacheControl.empty() ? std::string{} : "\r\nCache-Control: " + response.cacheControl) + extra + "\r\nConnection: close\r\n\r\n" +
-           response.body;
+           (length ? std::string{} : response.body);
 }
 
 HttpResponse errorResponse(int status, std::string const& message)
@@ -255,6 +261,51 @@ struct HttpServer::Impl
             done->store(true);
         }),
             handled, done});
+    }
+
+    // Sends response.file. A client that takes nothing for kSendStall, or the server's stop, ends it.
+    void startFile(int fd, HttpResponse response)
+    {
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        std::lock_guard lock{workerMu};
+        workers.push_back(Worker{std::thread([this, fd, response = std::move(response), done] {
+            int const file = ::open(response.file.c_str(), O_RDONLY | O_CLOEXEC);
+            struct stat info{};
+            if (file < 0 || ::fstat(file, &info) != 0)
+            {
+                auto const message = responseText(errorResponse(404, "the file is no longer there"));
+                sendAll(fd, message.data(), message.size());
+            }
+            else if (auto const head = responseText(response, static_cast<std::uint64_t>(info.st_size)); sendAll(fd, head.data(), head.size()))
+            {
+                ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
+                auto last = std::chrono::steady_clock::now();
+                for (off_t at = 0; at < info.st_size && run.load() && std::chrono::steady_clock::now() - last < kSendStall;)
+                {
+                    pollfd ready{fd, POLLOUT, 0};
+                    if (::poll(&ready, 1, 200) <= 0)
+                    {
+                        continue;
+                    }
+                    auto const n = ::sendfile(fd, file, &at, 4 << 20);
+                    if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR))
+                    {
+                        break;
+                    }
+                    if (n > 0)
+                    {
+                        last = std::chrono::steady_clock::now();
+                    }
+                }
+            }
+            if (file >= 0)
+            {
+                ::close(file);
+            }
+            ::close(fd);
+            done->store(true);
+        }),
+            std::make_shared<std::atomic<bool>>(true), done});
     }
 
     // Requests with a body file in progress: received or handled.
@@ -605,6 +656,12 @@ struct HttpServer::Impl
                                           "\r\n\r\n";
                     replies.emplace_back(job.fd, std::move(upgrade));
                     upgraded.push_back(job.fd);
+                    continue;
+                }
+                if (!response.file.empty())
+                {
+                    startFile(job.fd, std::move(response));
+                    handedOff.push_back(job.fd);
                     continue;
                 }
                 replies.emplace_back(job.fd, responseText(response));

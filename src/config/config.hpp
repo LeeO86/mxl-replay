@@ -3,6 +3,7 @@
 #include "flow/dis.hpp"
 #include "media/audio.hpp"
 #include "media/format.hpp"
+#include "media/mxf.hpp"
 #include "media/tracks.hpp"
 #include "playout/scheduler.hpp"
 #include "playout/shotbox.hpp"
@@ -93,6 +94,8 @@ struct Config
     int jpegQuality = 92;
     // The largest upload body accepted, in MB (REPLAY_UPLOAD_MAX_MB; 0: no limit).
     int uploadMaxMb = 8192;
+    // The video codec of a downloaded clip or playlist (REPLAY_DOWNLOAD_CODEC).
+    DownloadCodec downloadCodec = DownloadCodec::AvcIntra100;
     int protectMaxPct = 50;
     FlowModuleKind flowModule = FlowModuleKind::DisCuda;
     InterpPreset preset = InterpPreset::Balanced;

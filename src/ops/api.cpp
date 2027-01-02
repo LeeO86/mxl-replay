@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <sstream>
 
@@ -163,6 +164,33 @@ HttpResponse json(int status, std::string body)
 HttpResponse error(int status, std::string const& message)
 {
     return json(status, "{\"error\":\"" + jsonEscape(message) + "\"}");
+}
+
+constexpr std::size_t kMaxSetupBytes = 64 * 1024;
+
+// A download's Content-Disposition: the name in UTF-8 (RFC 6266), and for old clients with "_" for other characters.
+std::string attachment(std::string const& name)
+{
+    std::string plain;
+    std::string encoded;
+    for (unsigned char const c : name)
+    {
+        bool const safe = std::isalnum(c) != 0 || c == '-' || c == '_' || c == '.';
+        plain += safe || c == ' ' ? static_cast<char>(c) : '_';
+        char hex[4];
+        std::snprintf(hex, sizeof(hex), "%%%02X", c);
+        encoded += safe ? std::string(1, static_cast<char>(c)) : hex;
+    }
+    return "attachment; filename=\"" + plain + "\"; filename*=UTF-8''" + encoded;
+}
+
+// POST /api/v1/clips/{id}/download and /api/v1/playlists/{id}/download.
+HttpResponse startDownload(Engine& engine, bool playlist, std::string const& id)
+{
+    int status = 0;
+    std::string problem;
+    auto const download = engine.startDownload(playlist, id, status, problem);
+    return download.empty() ? error(status, problem) : json(202, "{\"id\":\"" + download + "\"}");
 }
 
 // A required field that is absent or of the wrong type.
@@ -914,6 +942,60 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         }
         return jpeg(engine.previewJpeg(channel));
     }
+    if (path.rfind("/api/v1/downloads/", 0) == 0)
+    {
+        // The state of a download is in the status ("download").
+        auto const id = pathId(path, "/api/v1/downloads/");
+        if (method == "DELETE")
+        {
+            return engine.removeDownload(id) ? json(200, "{\"deleted\":true}") : error(404, "unknown download");
+        }
+        std::string name;
+        HttpResponse response;
+        response.file = method == "GET" ? engine.readyDownload(id, name) : std::string{};
+        if (response.file.empty())
+        {
+            return error(404, "no such download, or it is not ready");
+        }
+        response.contentType = "application/mxf";
+        response.cacheControl = "no-store";
+        response.headers.emplace_back("Content-Disposition", attachment(name + ".mxf"));
+        return response;
+    }
+    if (path == "/api/v1/setups")
+    {
+        // ?name=…: one setup, the web page's own JSON document (a PUT's body). Without it: the names.
+        auto const name = queryValue(request.query, "name");
+        if (name.empty() && method == "GET")
+        {
+            std::string out = "[";
+            for (auto const& known : engine.setups())
+            {
+                out += (out.size() > 1 ? ",\"" : "\"") + jsonEscape(known) + '"';
+            }
+            return json(200, out + "]");
+        }
+        if (name.empty() || name.size() > 120)
+        {
+            return error(400, "name must have 1 to 120 characters");
+        }
+        if (method == "PUT")
+        {
+            Json document;
+            if (request.body.size() > kMaxSetupBytes || !parseJson(request.body, document) || document.kind != Json::Kind::Object)
+            {
+                return error(400, "a setup is a JSON object of up to 64 KB");
+            }
+            engine.saveSetup(name, request.body);
+            return json(200, "{\"saved\":true}");
+        }
+        if (method == "DELETE")
+        {
+            return engine.deleteSetup(name) ? json(200, "{\"deleted\":true}") : error(404, "unknown setup");
+        }
+        auto const document = engine.setup(name);
+        return document.empty() || method != "GET" ? error(404, "unknown setup") : json(200, document);
+    }
     if (path == "/api/v1/uploads" && method == "POST")
     {
         // The file is the whole body; its name comes from the query (?name=…). The server writes it to a
@@ -1069,6 +1151,10 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
                 return error(problem == "unknown clip" ? 404 : 400, problem);
             }
             return json(200, std::string("{\"path\":\"") + jsonEscape(dir) + "\"}");
+        }
+        if (action == "download" && method == "POST")
+        {
+            return startDownload(engine, false, id);
         }
         if (action == "consolidate" && method == "POST")
         {
@@ -1232,6 +1318,10 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         if (action.empty() && method == "DELETE")
         {
             return engine.deletePlaylist(id) ? json(200, "{\"deleted\":true}") : error(404, "unknown playlist");
+        }
+        if (action == "download" && method == "POST")
+        {
+            return startDownload(engine, true, id);
         }
         if ((action == "play" || action == "cue") && method == "POST")
         {

@@ -284,7 +284,7 @@ std::map<std::string, std::vector<std::string>> parseNmosTags(std::string const&
 
 std::vector<std::string> configKeys()
 {
-    return {"HOST_ID", "REPLAY_FORMAT", "REPLAY_INPUTS", "REPLAY_CHANNELS", "REPLAY_STORAGE_DIR", "REPLAY_BUFFER_HOURS", "REPLAY_JPEG_QUALITY", "REPLAY_UPLOAD_MAX_MB",
+    return {"HOST_ID", "REPLAY_FORMAT", "REPLAY_INPUTS", "REPLAY_CHANNELS", "REPLAY_STORAGE_DIR", "REPLAY_BUFFER_HOURS", "REPLAY_JPEG_QUALITY", "REPLAY_UPLOAD_MAX_MB", "REPLAY_DOWNLOAD_CODEC",
         "REPLAY_PROTECT_MAX_PCT", "REPLAY_FLOW_MODULE", "REPLAY_INTERP_PRESET", "REPLAY_SLOWMO_AUDIO", "REPLAY_AUDIO_TRACKS", "REPLAY_JOG_AUDIO", "REPLAY_RAMP_FRAMES", "REPLAY_HFR_SNAP",
         "REPLAY_SEGMENT_SECONDS", "REPLAY_LIVE_DELAY_FRAMES", "REPLAY_PLAY_ON_FIRST_CLICK", "REPLAY_ALLOW_CPU_INTERP", "REPLAY_STORAGE_MIN_MBPS",
         "REPLAY_INPUT_STALL_S", "REPLAY_ODIRECT", "REPLAY_SYNTHETIC", "REPLAY_STATE_DIR", "MXL_DOMAIN_SCAN_PATH", "MXL_OUTPUT_DOMAIN_DIR",
@@ -709,6 +709,12 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& envIn, std::ma
     {
         throw ConfigError(std::string("REPLAY_AUDIO_TRACKS: ") + ex.what());
     }
+    bool codecOk = false;
+    cfg.downloadCodec = parseDownloadCodec(take(values, "REPLAY_DOWNLOAD_CODEC", "avc-intra-100"), &codecOk);
+    if (!codecOk)
+    {
+        throw ConfigError("REPLAY_DOWNLOAD_CODEC must be avc-intra-100, xdcam-hd422 or dnxhr-hq");
+    }
     if (!parseBool(take(values, "REPLAY_JOG_AUDIO", "true"), &cfg.jogAudio))
     {
         throw ConfigError("REPLAY_JOG_AUDIO must be true or false (also 1/0, yes/no, on/off)");
@@ -991,6 +997,7 @@ std::string exportKeyValue(Config const& config)
     out << "REPLAY_BUFFER_HOURS=" << config.bufferHours << "\n";
     out << "REPLAY_JPEG_QUALITY=" << config.jpegQuality << "\n";
     out << "REPLAY_UPLOAD_MAX_MB=" << config.uploadMaxMb << "\n";
+    out << "REPLAY_DOWNLOAD_CODEC=" << downloadCodecName(config.downloadCodec) << "\n";
     out << "REPLAY_PROTECT_MAX_PCT=" << config.protectMaxPct << "\n";
     out << "REPLAY_FLOW_MODULE=" << flowModuleName(config.flowModule) << "\n";
     out << "REPLAY_INTERP_PRESET=" << presetName(config.preset) << "\n";

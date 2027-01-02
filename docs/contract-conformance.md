@@ -98,11 +98,11 @@ How mxl-replay meets the contract for MXL media functions. Status: met, gap, or 
 | STA-7 | gap | Older catalogs are read (`tests/unit/test_replay.cpp` "a catalog from before playlist loops gets the column"). SHOULD: the catalog has no version, so there is no message for a newer one. |
 | STA-8 | met | `REPLAY_STORAGE_DIR`; clips refer to camera and time. |
 | STA-9 | gap | The start goes on, but clips whose recording is missing are not reported. |
-| STA-10 | met | `<REPLAY_STORAGE_DIR>/incoming`, emptied at start (specification §7). |
+| STA-10 | met | `<REPLAY_STORAGE_DIR>/incoming` and `/downloads`, emptied at start (specification §7). |
 | STA-11 | met | Full state volume (by hand): recording goes on, `routes.json` and the catalog stay good, the log says `catalog_write_failed` or `state_write_failed`. A clip or playlist change that cannot be saved is answered with 507 and changes nothing (`tests/unit/test_replay.cpp` "a change that cannot be saved is answered with 507 and leaves everything as it was"). Full buffer disk: `storage_write_failing`. |
 | STA-12 | met | Only an idle playlist plays at start, when it is set. |
 | STA-13 | not applicable | There are no secrets. |
-| EXP-1 | gap | Settings, clips and playlists. The active connections (`routes.json`) and the audio items are not in it. |
+| EXP-1 | gap | Settings, clips and playlists. The active connections (`routes.json`), the audio items and the saved setups are not in it. |
 | EXP-2 | met | `tests/unit/test_replay.cpp` "config export is json and import restores a clip". |
 | EXP-3 | gap | Clips whose recording is missing are not reported. |
 | EXP-4 | not applicable | There are no secrets. |
