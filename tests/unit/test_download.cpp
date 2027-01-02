@@ -25,6 +25,7 @@ extern "C" {
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <string>
 #include <thread>
@@ -621,9 +622,20 @@ namespace
 MxfFile checkAgainstChannel(Bench& bench, std::string const& list)
 {
     auto const& house = bench.engine.config().format;
-    REQUIRE(bench.call("POST", "/api/v1/playlists/" + list + "/download", R"({"kind":"finished","channel":1})").status == 202);
-    REQUIRE_MESSAGE(bench.finished() == "ready", bench.download().get("error")->text);
+    std::ostringstream log;
+    auto* const cerr = std::cerr.rdbuf(log.rdbuf());
+    auto const status = bench.call("POST", "/api/v1/playlists/" + list + "/download", R"({"kind":"finished","channel":1})").status;
+    auto const state = bench.finished();
+    std::cerr.rdbuf(cerr);
+    REQUIRE(status == 202);
+    REQUIRE_MESSAGE(state == "ready", bench.download().get("error")->text);
+    CHECK(bench.download().get("progress")->text == "1");
     auto file = readMxf(bench.call("GET", "/api/v1/downloads/" + bench.download().get("id")->text).file);
+    // The length it was started with, for the progress and the room on the disk.
+    std::string const key = "\"frames\":\"";
+    auto const at = log.str().find(key);
+    REQUIRE(at != std::string::npos);
+    CHECK(std::abs(std::stoi(log.str().substr(at + key.size())) - static_cast<int>(file.luma.size())) <= 1);
     bench.engine.playPlaylist(2, list, true);
     Frame10 picture;
     picture.allocate(house.width, house.height);
@@ -819,14 +831,18 @@ TEST_CASE("setups are kept by name")
 {
     Bench bench("setups");
     CHECK(bench.call("GET", "/api/v1/setups").body == "[]");
-    CHECK(bench.call("PUT", "/api/v1/setups", R"({"keys":{"live":"x"}})", "name=Sport%20%C3%A4").status == 200);
-    CHECK(bench.call("PUT", "/api/v1/setups", R"({"keys":{"live":"y"}})", "name=Sport%20%C3%A4").status == 200);
-    CHECK(bench.call("PUT", "/api/v1/setups", "{}", "name=b").status == 200);
+    CHECK(bench.call("PUT", "/api/v1/setups", R"({"kind":"mxl-replay-setup","keys":{"live":"x"}})", "name=Sport%20%C3%A4").status == 200);
+    CHECK(bench.call("PUT", "/api/v1/setups", R"({"kind":"mxl-replay-setup","keys":{"live":"y"}})", "name=Sport%20%C3%A4").status == 200);
+    CHECK(bench.call("PUT", "/api/v1/setups", R"({"kind":"mxl-replay-setup"})", "name=b").status == 200);
     CHECK(bench.call("GET", "/api/v1/setups").body == "[\"b\",\"Sport ä\"]");
-    CHECK(bench.call("GET", "/api/v1/setups", {}, "name=Sport%20%C3%A4").body == R"({"keys":{"live":"y"}})");
+    CHECK(bench.call("GET", "/api/v1/setups", {}, "name=Sport%20%C3%A4").body == R"({"kind":"mxl-replay-setup","keys":{"live":"y"}})");
     CHECK(bench.call("PUT", "/api/v1/setups", "[]", "name=c").status == 400);
-    CHECK(bench.call("PUT", "/api/v1/setups", "{}").status == 400);
-    CHECK(bench.call("PUT", "/api/v1/setups", "{\"a\":\"" + std::string(70000, 'x') + "\"}", "name=c").status == 400);
+    CHECK(bench.call("PUT", "/api/v1/setups", R"({"kind":"mxl-replay-setup"})").status == 400);
+    for (std::string const other : {"{}", R"({"kind":"playlist"})", R"({"kind":1})"})
+    {
+        CHECK(bench.call("PUT", "/api/v1/setups", other, "name=c").status == 400);
+    }
+    CHECK(bench.call("PUT", "/api/v1/setups", "{\"kind\":\"mxl-replay-setup\",\"a\":\"" + std::string(70000, 'x') + "\"}", "name=c").status == 400);
     CHECK(bench.call("DELETE", "/api/v1/setups", {}, "name=b").status == 200);
     CHECK(bench.call("DELETE", "/api/v1/setups", {}, "name=b").status == 404);
     CHECK(bench.call("GET", "/api/v1/setups", {}, "name=b").status == 404);

@@ -588,7 +588,7 @@ audio and timecode mode, lock to the first channel, play on red light (§8.8) an
 tally; config import/export as one JSON document) — like the siblings.
 Saved setups (1.12.0, in Settings): the channels' modes, play on red light and lock, the jog sound, the
 keyboard map and the listening choice under a name. The page makes and applies the document; the server
-keeps it (`/api/v1/setups?name=…`, `GET`, `PUT`, `DELETE`, a JSON object up to 64 KB).
+keeps it (`/api/v1/setups?name=…`, `GET`, `PUT`, `DELETE`, a JSON object up to 64 KB with `"kind": "mxl-replay-setup"`, else 400).
 
 ### 8.4 Controllers
 

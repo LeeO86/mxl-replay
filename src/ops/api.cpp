@@ -1010,6 +1010,10 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
             {
                 return error(400, "a setup is a JSON object of up to 64 KB");
             }
+            if (auto const* kind = document.get("kind"); kind == nullptr || kind->kind != Json::Kind::String || kind->text != "mxl-replay-setup")
+            {
+                return error(400, "a setup has \"kind\": \"mxl-replay-setup\"");
+            }
             engine.saveSetup(name, request.body);
             return json(200, "{\"saved\":true}");
         }
